@@ -35,7 +35,7 @@ import JSZip from "https://esm.sh/jszip@3.10.1"
 
 const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY")
 const CRON_KEY = Deno.env.get("INTAKE_CRON_KEY") || ""
-const MODEL = "claude-sonnet-4-5"          // same model as the other CRM functions
+const MODEL = Deno.env.get("CLAUDE_MODEL") || "claude-sonnet-5-5"   // set the CLAUDE_MODEL secret to switch every CRM function at once
 const BUCKET = "project-docs"
 const TASK_BUCKET = "task-files"
 const FILERS = ["admin", "project_manager", "operations_manager", "project_director", "document_controller"]
@@ -1479,6 +1479,7 @@ async function processItem(item: any, ctx: any, system: string, threshold: numbe
   } catch (e) {
     const attempts = (item.attempts || 0) + 1
     return upd({ status: attempts >= 3 ? "to_check" : "error", attempts, last_error: String((e as Error).message || e).slice(0, 500),
+      ...(item.staged_path ? { staged_path: item.staged_path, file_size: item.file_size } : {}),
       reason: attempts >= 3 ? "Couldn't read this automatically" : "Will retry" })
   }
 }
@@ -1624,7 +1625,18 @@ Deno.serve(async (req) => {
     }
     if (action === "file") {
       if (item.status === "filed") return json({ error: "Already filed", filed_to: item.filed_to }, 409)
-      if (!item.staged_path) return json({ error: "The file hasn't been downloaded yet — press Retry first" }, 409)
+      // Not downloaded (its read failed before that): fetch it from Drive now
+      if (!item.staged_path && item.source === "gdrive" && item.source_file_id) {
+        try {
+          const bytes = new Uint8Array(await (await drive(`files/${item.source_file_id}`, { alt: "media" })).arrayBuffer())
+          const staged = `intake/${item.id}/${safeName(item.file_name)}`
+          const { error: stErr } = await sb.storage.from(BUCKET).upload(staged, bytes, { contentType: item.mime_type || undefined, upsert: true })
+          if (stErr) throw new Error(stErr.message)
+          item.staged_path = staged; item.file_size = item.file_size || bytes.length
+          await sb.from("intake_items").update({ staged_path: staged, file_size: item.file_size }).eq("id", item.id)
+        } catch (e) { return json({ error: "Couldn't fetch the file from Google Drive: " + String((e as Error).message || e) }, 502) }
+      }
+      if (!item.staged_path) return json({ error: "The file hasn't been downloaded yet — press Read again first" }, 409)
       const d = body.decision || {}
       if (!["project_doc", "compliance", "quote", "handover", "company_doc"].includes(d.target)) return json({ error: "Pick where it goes" }, 400)
       for (const k of ["project_id", "subcontractor_id", "supplier_id", "task_id"]) if (d[k] && !isUuid(d[k])) return json({ error: `Bad ${k}` }, 400)

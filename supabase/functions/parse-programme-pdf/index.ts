@@ -91,7 +91,7 @@ Deno.serve(async (req: Request) => {
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model: "claude-sonnet-4-5",
+        model: Deno.env.get("CLAUDE_MODEL") || "claude-sonnet-5-5",
         max_tokens: 8000,
         system: SYSTEM_PROMPT,
         messages: [{

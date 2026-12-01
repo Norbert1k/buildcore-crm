@@ -17,7 +17,7 @@ import { PDFDocument } from "https://esm.sh/pdf-lib@1.17.1"
 // Reference packs (Scotsbridge package O&M, residential + Golden Thread, tenant guide) are at the end of this file
 
 const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY")
-const MODEL = "claude-sonnet-4-5"          // same model as the other CRM functions
+const MODEL = Deno.env.get("CLAUDE_MODEL") || "claude-sonnet-5-5"   // set the CLAUDE_MODEL secret to switch every CRM function at once
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",

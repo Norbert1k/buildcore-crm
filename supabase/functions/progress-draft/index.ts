@@ -701,7 +701,7 @@ var PAX = (() => {
 const { extractFromPa, fetchLatestPaForSubfolder, paSubfolderFor, autoMatch, valuationsWithPa, variationsFromPa } = PAX
 
 const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY")
-const MODEL = "claude-sonnet-4-5"
+const MODEL = Deno.env.get("CLAUDE_MODEL") || "claude-sonnet-5-5"   // set the CLAUDE_MODEL secret to switch every CRM function at once
 const STAFF = ["admin", "project_manager", "operations_manager", "project_director", "document_controller"]
 const PHOTO_BUCKET = "company-docs"          // where the job's site photos live (project_photos)
 const REPORT_PHOTO_BUCKET = "progress-photos"
