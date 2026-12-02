@@ -618,16 +618,48 @@ async function resortLoose(projectId: string | null, dry: boolean, max = 30) {
 }
 
 // Make (or reuse) a numbered sub-folder: "NN. Name"
-async function ensureFolder(projectId: string, parentKey: string | null, name: string) {
+// New folders follow the numbering already there: siblings 01 and 02 → the new
+// one is 03, in the same style ("03. ", "3 - "…). Where the siblings aren't
+// numbered yet, they're numbered first (in the order they show, A→Z) and the
+// new one goes on the end, so the folder reads as one sequence. Only labels
+// change — keys, files and links stay the same. Fixed template folders count:
+// top level is 00–06, Project Information's own sub-folders 01–12.
+const TEMPLATE_TAKEN: Record<string, number> = { "": 6, "00-project-information": 12 }
+const NUM_RE = /^\s*(\d+)(\s*[.)-]\s*|\s+)/
+let folderChain: Promise<unknown> = Promise.resolve()
+function ensureFolder(projectId: string, parentKey: string | null, name: string) {
+  const run = folderChain.then(() => makeFolder(projectId, parentKey, name), () => makeFolder(projectId, parentKey, name))
+  folderChain = run.catch(() => null)
+  return run as Promise<{ key: string; label: string }>
+}
+async function makeFolder(projectId: string, parentKey: string | null, name: string) {
   let q = sb.from("project_doc_folders").select("folder_key, label").eq("project_id", projectId)
   q = parentKey ? q.eq("parent_key", parentKey) : q.is("parent_key", null)
-  const { data: sibs } = await q
-  const bare = (l: string) => String(l).replace(/^\s*\d+\s*[.)-]\s*/, "").trim().toLowerCase()
-  const same = (sibs || []).find((f: any) => bare(f.label) === name.toLowerCase())
+  const { data: sibs0 } = await q
+  const sibs = sibs0 || []
+  const bare = (l: string) => String(l).replace(NUM_RE, "").trim().toLowerCase()
+  const same = sibs.find((f: any) => bare(f.label) === name.toLowerCase())
   if (same) return { key: same.folder_key, label: same.label }
-  // Top-level job folders sit after the standard 01–06
-  const next = Math.max(parentKey ? 0 : 6, ...(sibs || []).map((f: any) => parseInt(String(f.label).match(/^\s*(\d+)/)?.[1] || "0", 10))) + 1
-  const label = `${String(next).padStart(2, "0")}. ${name}`
+
+  // The style the siblings already use (most common), else "NN. "
+  const styles = new Map<string, number>()
+  for (const f of sibs) {
+    const m = String(f.label).match(NUM_RE)
+    if (m) { const k = `${m[1].length > 1 && m[1].startsWith("0") ? m[1].length : 1}|${m[2]}`; styles.set(k, (styles.get(k) || 0) + 1) }
+  }
+  const [width, sep] = ([...styles.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "2|. ").split("|")
+  const fmt = (n: number, label: string) => `${String(n).padStart(Number(width), "0")}${sep}${label}`
+
+  let top = Math.max(TEMPLATE_TAKEN[parentKey || ""] || 0, ...sibs.map((f: any) => parseInt(String(f.label).match(NUM_RE)?.[1] || "0", 10)))
+  // Unnumbered siblings join the sequence after the numbered ones, in the order they show
+  const loose = sibs.filter((f: any) => !NUM_RE.test(String(f.label)))
+    .sort((a: any, b: any) => String(a.label).localeCompare(String(b.label), undefined, { numeric: true, sensitivity: "base" }))
+  for (const f of loose) {
+    top++
+    const { error } = await sb.from("project_doc_folders").update({ label: fmt(top, String(f.label).trim()) }).eq("project_id", projectId).eq("folder_key", f.folder_key)
+    if (error) console.warn("renumber failed:", error.message)
+  }
+  const label = fmt(top + 1, name)
   const key = parentKey ? `${parentKey}-sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   const { error } = await sb.from("project_doc_folders").insert({ project_id: projectId, parent_key: parentKey, folder_key: key, label, client_visible: false })
   if (error) throw new Error("Couldn't create folder: " + error.message)
