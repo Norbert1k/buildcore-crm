@@ -134,6 +134,40 @@ const b64 = (bytes: Uint8Array) => {
   return btoa(s)
 }
 const isUuid = (v: unknown) => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v)
+
+// ─── Versions: a newer version takes the old one's place ────────────────────
+// Same document = same drawing number (from its title block) or the same name
+// once revision / version / issue / date / "clean" words are taken out.
+// The older one moves into a "Superseded" sub-folder of that folder (made in
+// the folder's numbering) — nothing is overwritten or deleted. A late copy of
+// an older revision goes straight into Superseded. Not for PAs, notices or
+// progress reports (those have their own rules) or Company / handover files.
+const VERSION_WORDS = /\b(rev(ision)?\.?\s*[a-z]{0,2}\d{0,3}|v(er(sion)?)?\.?\s*\d+(\.\d+)?|issue\s*\d+|final|draft|clean|tracked|updated?|latest|copy)\b/gi
+const DATE_IN = /\b(\d{1,2})[.\-_/](\d{1,2})[.\-_/](\d{2,4})\b/
+function docStem(name: string, meta?: any) {
+  const num = meta?.drawing?.number
+  if (num) return String(num).replace(/[-_ ]+(rev\.?\s*)?[A-Z]{0,2}\d{1,3}$/i, "").replace(/[^a-z0-9]/gi, "").toLowerCase()
+  const base = cleanName(name).replace(/\.[^.]+$/, "").replace(/\(\d+\)$/, "").replace(/_/g, " ")
+    .replace(new RegExp(DATE_IN, "g"), " ").replace(/\b\d{4}-\d{2}-\d{2}\b/g, " ")
+    .replace(VERSION_WORDS, " ").replace(/[-_ ]+[A-Z]{1,2}\d{1,3}$/i, "")
+  return base.replace(/[^a-z0-9]/gi, "").toLowerCase()
+}
+// A comparable revision: P01 < P02 < T1 < C01 < C02; A < B; v2 < v3; Issue 03 < 04; else the date in the name
+function revRank(name: string, meta?: any): number | null {
+  const r = String(meta?.drawing?.revision || "").trim() ||
+    (cleanName(name).replace(/\.[^.]+$/, "").replace(/_/g, " ").match(/(?:\brev(?:ision)?\.?\s*|[-_ ])([A-Z]{1,2}\d{0,3}|\d{1,3})$/i)?.[1] || "")
+  const stage: Record<string, number> = { P: 1, S: 2, T: 3, D: 4, C: 5, A: 6 }
+  const m = r.toUpperCase().match(/^([A-Z]{1,2})(\d{1,3})$/)
+  if (m) return (stage[m[1][0]] ?? 7) * 1000 + Number(m[2])
+  if (/^[A-Z]$/i.test(r)) return r.toUpperCase().charCodeAt(0)
+  if (/^\d{1,3}$/.test(r)) return Number(r)
+  const v = cleanName(name).replace(/_/g, " ").match(/\b(?:v(?:er(?:sion)?)?\.?\s*|issue\s*)(\d+)/i)
+  if (v) return Number(v[1])
+  const d = cleanName(name).match(DATE_IN)
+  if (d) { const y = Number(d[3].length === 2 ? "20" + d[3] : d[3]); return Date.UTC(y, Number(d[2]) - 1, Number(d[1])) }
+  return null
+}
+const NO_VERSIONING = new Set(["02-payment-application", "03-payment-notice", "05-progress-report"])
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null)
 const isoDate = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null)
 
@@ -1175,6 +1209,38 @@ async function copyStaged(item: any, to: string, bucket = BUCKET) {
   }
 }
 
+async function supersedeOlder(projectId: string, folder: string, sub: string | null, newId: string, newName: string, newMeta: any, newAt: string | null) {
+  const stem = docStem(newName, newMeta)
+  if (stem.length < 8) return null                     // too short to be sure it's the same document
+  let q = sb.from("project_doc_files").select("id, file_name, meta, created_at").eq("project_id", projectId).eq("folder_key", folder).neq("id", newId)
+  q = sub ? q.eq("subfolder_key", sub) : q.is("subfolder_key", null)
+  const { data: sibs } = await q.limit(2000)
+  const ext = (n: string) => (String(n).match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase()
+  const cad = (e: string) => ["dwg", "dxf", "rvt", "ifc"].includes(e) ? "cad" : e
+  const mine = revRank(newName, newMeta)
+  const older: string[] = []; let newIsOld = false
+  for (const f of sibs || []) {
+    if (docStem(f.file_name, f.meta) !== stem) continue
+    const theirs = revRank(f.file_name, f.meta)
+    // Same revision in another format (the DWG of the same PDF) is a pair, not a version
+    if (mine != null && theirs != null && mine === theirs) continue
+    // A drawing's DWG and PDF without a readable revision on one side are a pair, not versions
+    if ((mine == null || theirs == null) && cad(ext(f.file_name)) !== cad(ext(newName))) continue
+    const newer = mine != null && theirs != null ? mine > theirs : new Date(newAt || Date.now()) >= new Date(f.created_at)
+    if (newer) older.push(f.id); else newIsOld = true
+  }
+  if (!older.length && !newIsOld) return null
+  const parent = sub || folder
+  const box = await ensureFolder(projectId, parent, "Superseded")
+  const at = new Date().toISOString()
+  for (const id of older) {
+    const f = (sibs || []).find((x: any) => x.id === id)
+    await sb.from("project_doc_files").update({ subfolder_key: box.key, client_visible: false, meta: { ...(f?.meta || {}), superseded: { by: newId, at, from: sub } } }).eq("id", id)
+  }
+  if (newIsOld) await sb.from("project_doc_files").update({ subfolder_key: box.key, client_visible: false, meta: { ...(newMeta || {}), superseded: { by: "newer copy already filed", at, from: sub } } }).eq("id", newId)
+  return { moved_older: older.length, filed_as_old: newIsOld, folder: box.label }
+}
+
 async function fileItem(item0: any, d: any, actorId: string | null) {
   const item = { ...item0, file_name: cleanName(item0.file_name) }
   const g = item.guess || {}
@@ -1228,6 +1294,10 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
     }).select("id").single()
     const { data: row, error } = ins
     if (error) throw new Error(error.message)
+    if (!replacing && !NO_VERSIONING.has(folder)) {
+      try { const v = await supersedeOlder(p.id, folder, sub, row.id, item.file_name, meta, sentAt(item0)); if (v) out.versions = v }
+      catch (e) { console.warn("versions:", (e as Error).message) }
+    }
     // A progress report a person sent: the CRM's draft for the same report / month
     // (same building) becomes a normal, issued report — no automatic one follows
     if (isReport) {
@@ -1414,8 +1484,104 @@ async function recordLesson(item: any, decision: any, action: "file" | "ignore",
   } catch { /* learning is best-effort */ }
 }
 async function loadLessons() {
-  const { data } = await sb.from("intake_lessons").select("lesson").order("created_at", { ascending: false }).limit(60)
+  const { data } = await sb.from("intake_lessons").select("lesson").order("created_at", { ascending: false }).limit(30)
   return (data || []).map((r: any) => "- " + r.lesson).join("\n")
+}
+
+// Where a sender's files have gone (filed by the team or by the CRM, last 6 months):
+// a firm that only works on one job tells you the job. CCG's own staff send for every
+// job, so they never count. Needs 3+ files and 80%+ to one live job.
+const senderMemo = new Map<string, string | null>()
+async function senderJob(sender: string, ctx: any): Promise<string | null> {
+  const key = sender.toLowerCase()
+  if (!key || /@cltd\.co\.uk$/.test(key)) return null
+  if (senderMemo.has(key)) return senderMemo.get(key)!
+  const since = new Date(Date.now() - 180 * 864e5).toISOString()
+  const { data } = await sb.from("intake_items").select("filed_to").eq("status", "filed").gte("updated_at", since)
+    .ilike("file_name", `%- ${key.replace(/[%_\\]/g, "\\$&")} -%`).limit(300)
+  const counts = new Map<string, number>()
+  for (const r of data || []) { const pid = r.filed_to?.project_id; if (isUuid(pid)) counts.set(pid, (counts.get(pid) || 0) + 1) }
+  const total = [...counts.values()].reduce((a, b) => a + b, 0)
+  const [top, n] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0] || [null, 0]
+  const job = top && n >= 3 && n / total >= 0.8 && ctx.projects.some((p: any) => p.id === top) ? top : null
+  senderMemo.set(key, job)
+  return job
+}
+
+// Every 15 new corrections (or once a day if any are new), Claude turns ALL of them
+// into a short rule list — sender → job, kind of file → folder, what to ignore — that
+// goes into every reading. So clearing a big To check teaches it for good, not just
+// the last few dozen corrections.
+async function loadRules(settings: any) {
+  return String(settings?.learned_rules || "").trim()
+}
+async function maybeLearn(settings: any, force = false) {
+  if (!settings || !("learned_rules" in settings)) return null   // 050 not run yet
+  const since = settings?.learned_at || "1970-01-01"
+  const { count: fresh } = await sb.from("intake_lessons").select("id", { count: "exact", head: true }).gt("created_at", since)
+  const stale = Date.now() - new Date(since).getTime() > 864e5
+  if (!force && !((fresh || 0) >= 15 || ((fresh || 0) > 0 && stale))) return null
+  const { data: all } = await sb.from("intake_lessons").select("lesson, created_at").order("created_at", { ascending: false }).limit(800)
+  if (!all?.length) return null
+  const prompt = `These are corrections CCG's team made to the CRM's automatic filing of emails and attachments (newest first). Each says what the CRM suggested and what the team did instead.
+
+Write the RULES the filing robot should follow from now on, as a short bullet list (at most 40 bullets, one line each). Only rules the corrections clearly support — prefer patterns seen more than once, and newer corrections over older ones when they disagree. Kinds of rule:
+- sender (exact email or @domain) → the job their files belong to, when they work on one job only
+- kind of file → the folder it goes in (name the folder path as the team used it)
+- what the team ignores (not for the CRM)
+- words in file names / subjects that point to a job or a building
+Name jobs exactly as the corrections do. No preamble, bullets only.
+
+Corrections:
+${all.map((r: any) => "- " + r.lesson).join("\n").slice(0, 120000)}`
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
+    body: JSON.stringify({ model: MODEL, max_tokens: 2500, messages: [{ role: "user", content: prompt }] }),
+  })
+  if (!r.ok) throw new Error(`Claude ${r.status} (learning)`)
+  const d = await r.json(); tally(d.usage)
+  const rules = (d.content || []).map((c: any) => c.text || "").join("").trim().slice(0, 8000)
+  if (!rules) return null
+  const at = new Date().toISOString()
+  const { error } = await sb.from("intake_settings").update({ learned_rules: rules, learned_at: at, learned_from: all.length }).eq("id", 1)
+  if (error) throw new Error(error.message)
+  settings.learned_rules = rules; settings.learned_at = at
+  return { rules: rules.split("\n").filter(Boolean).length, from: all.length }
+}
+
+// What's waiting in To check because the job wasn't known gets another look with
+// what's been learned since (the sender's history) — no re-reading, so it's cheap.
+// Anything now sure is filed; the rest stays for a person.
+async function recheckWaiting(ctx: any, threshold: number, trial: boolean, budgetMs: number) {
+  const t0 = Date.now()
+  const { data: items } = await sb.from("intake_items").select("*").eq("status", "to_check").like("reason", "Couldn't tell which job%")
+    .order("updated_at", { ascending: true }).limit(40)
+  let filed = 0, checked = 0
+  for (const item of items || []) {
+    if (Date.now() - t0 > budgetMs) break
+    const g = { ...(item.guess || {}) }
+    // Looked at in the last 3 days already — the sender's history won't have changed much
+    if (!g.doc_type || (g._rechecked_at && Date.now() - new Date(g._rechecked_at).getTime() < 3 * 864e5)) continue
+    checked++
+    const job = await senderJob(senderOf(item.file_name), ctx)
+    const mark = { guess: { ...g, _rechecked_at: new Date().toISOString() }, updated_at: new Date().toISOString() }
+    if (!job) { await sb.from("intake_items").update(mark).eq("id", item.id); continue }
+    const pname = ctx.projects.find((p: any) => p.id === job)?.project_name || "the job"
+    Object.assign(g, { project_id: job, project_confidence: 0.86, reason: `${g.reason ? g.reason + " — " : ""}this sender's files go to ${pname}` })
+    const plan: Plan = await planFor(g, item, ctx, threshold)
+    if (plan.status !== "filed" || trial) {
+      await sb.from("intake_items").update({ ...mark, guess: { ...g, _rechecked_at: new Date().toISOString(), ...(plan.decision ? { _plan: plan.decision } : {}) }, reason: plan.reason || item.reason }).eq("id", item.id)
+      continue
+    }
+    item.guess = g
+    let res: any
+    try { res = await fileItem(item, plan.decision, null) }
+    catch (e) { await sb.from("intake_items").update({ ...mark, last_error: String((e as Error).message || e).slice(0, 300) }).eq("id", item.id); continue }
+    await sb.from("intake_items").update({ status: res.status, reason: `${plan.reason} (learned from the team's filing)`, filed_to: res.filed_to, filed_at: new Date().toISOString(), filed_by: null, guess: { ...g, _rechecked_at: new Date().toISOString() }, updated_at: new Date().toISOString() }).eq("id", item.id)
+    if (res.status === "filed") filed++
+  }
+  return { checked, filed }
 }
 
 // ─── One file, start to finish ───────────────────────────────────────────────
@@ -1490,6 +1656,14 @@ async function processItem(item: any, ctx: any, system: string, threshold: numbe
         }
       }
     }
+    // Still no job: where this sender's files have gone before
+    if (!g._conflict && (!g.project_id || (num(g.project_confidence) ?? 0) < 0.7)) {
+      const job = await senderJob(senderOf(item.file_name), ctx).catch(() => null)
+      if (job) {
+        g.project_id = job; g.project_confidence = 0.86
+        g.reason = `${g.reason ? g.reason + " — " : ""}this sender's files go to ${ctx.projects.find((p: any) => p.id === job)?.project_name || "this job"}`
+      }
+    }
     const plan: Plan = g._conflict ? { status: "to_check", reason: g._conflict } : await planFor(g, item, ctx, threshold)
     // Job diary — whatever the file says happened, when we know the job
     if (!g._conflict && g.project_id && (num(g.project_confidence) ?? 0) >= 0.7) {
@@ -1525,8 +1699,14 @@ async function run() {
   try { added = await discover(settings) } catch (e) { note = "Drive: " + String((e as Error).message || e) }
 
   const ctx = await loadContext()
+  senderMemo.clear()
+  let learned: any = null
+  try { learned = await maybeLearn(settings) } catch (e) { console.warn("[intake] learning", (e as Error).message) }
+  const rules = await loadRules(settings)
   const lessons = await loadLessons().catch(() => "")
-  const system = systemPrompt(ctx) + (lessons ? `\n\nThe team's past corrections (newest first) — follow the same patterns for similar files:\n${lessons}` : "")
+  const system = systemPrompt(ctx)
+    + (rules ? `\n\nRules learned from how CCG's team files (follow them unless the file clearly says otherwise):\n${rules}` : "")
+    + (lessons ? `\n\nThe team's latest corrections (newest first) — follow the same patterns for similar files:\n${lessons}` : "")
   const threshold = Number(settings.auto_threshold) || 0.85
   // Today's and yesterday's emails first (file names start with the date sent), then the
   // backlog oldest first — so a big backfill never holds up what came in this morning
@@ -1562,10 +1742,14 @@ async function run() {
     }
   }
   await Promise.all(Array.from({ length: WORKERS }, worker))
+  // Time left over: give waiting To check items another look with what's been learned
+  let rechecked: any = null
+  const spare = TIME_BUDGET_MS - (Date.now() - started) - 10_000
+  if (spare > 5_000) rechecked = await recheckWaiting(ctx, threshold, settings.trial !== false, spare).catch(e => { console.warn("[intake] recheck", e); return null })
   const { count: left } = await sb.from("intake_items").select("id", { count: "exact", head: true }).eq("status", "pending")
-  const summary = `${added} new · ${done} read · ${left || 0} waiting${note ? " · " + note : ""}`
+  const summary = `${added} new · ${done} read · ${left || 0} waiting${rechecked?.filed ? ` · ${rechecked.filed} filed from To check` : ""}${learned ? ` · learned ${learned.rules} rules` : ""}${note ? " · " + note : ""}`
   await sb.from("intake_settings").update({ last_run_at: new Date().toISOString(), last_run_note: summary }).eq("id", 1)
-  return { ok: !note, added, read: done, waiting: left || 0, note: summary, ...cacheNote() }
+  return { ok: !note, added, read: done, waiting: left || 0, note: summary, ...(rechecked ? { rechecked } : {}), ...(learned ? { learned } : {}), ...cacheNote() }
 }
 
 // ─── HTTP ────────────────────────────────────────────────────────────────────
@@ -1591,7 +1775,7 @@ Deno.serve(async (req) => {
     const { data: prof } = await sb.from("profiles").select("id, role").eq("id", u.user.id).maybeSingle()
     if (!prof || !FILERS.includes(prof.role)) return json({ error: "Your role can't file documents" }, 403)
     actorId = prof.id
-  } else if (action !== "run" && action !== "datasheets" && action !== "xero" && action !== "resort") {
+  } else if (action !== "run" && action !== "datasheets" && action !== "xero" && action !== "resort" && action !== "learn") {
     return json({ error: "Schedule can only run" }, 403)
   }
 
@@ -1605,6 +1789,11 @@ Deno.serve(async (req) => {
     }
 
     if (action === "datasheets") return json(await findDatasheets(cron ? 4 : 3))
+    if (action === "learn") {
+      const { data: st } = await sb.from("intake_settings").select("*").eq("id", 1).maybeSingle()
+      const r = await maybeLearn(st, true)
+      return json({ ...(r || {}), rules: st?.learned_rules || "" })
+    }
     if (action === "resort") return json(await resortLoose(isUuid(body.project_id) ? body.project_id : null, body.dry_run !== false, Math.min(60, Number(body.max) || 30)))
     if (action === "xero") return json(await xeroRun(cron ? XERO_PER_RUN : 3))
     if (action === "xero_status") {
