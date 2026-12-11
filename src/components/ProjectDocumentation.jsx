@@ -11,6 +11,7 @@ import ProjectPhotos from './ProjectPhotos'
 import FileLightbox from './FileLightbox'
 import { parseEml } from '../lib/emlParser'
 import CffGeneratorModal from './CffGeneratorModal'
+import { moveFolder, insertFolder, mergeFolder, bareLabel, isInside, sortFolders } from '../lib/folderOrder'
 
 // Storage keys must be ASCII-safe: em/en dashes, degree symbols and other
 // characters common in CAD/drawing filenames make Supabase reject the upload
@@ -968,7 +969,52 @@ function FilesGrid({ files, viewMode, onPreview, canManage, onDelete, selected, 
 }
 
 // ── Subfolder Section (recursive — supports nested sub-subfolders) ────────────
-function SubfolderSection({ projectId, projectName, folder, subfolder, canManage, viewMode, onPreview, onReload, depth = 0, treeVersion, refreshTree, portalTileRoot = null }) {
+// ─── Re-arranging folders ────────────────────────────────────────────
+// Drag a custom folder: onto the top edge of another folder → goes before it,
+// the bottom edge → after it, the middle → inside it. Numbers re-flow so the
+// list stays one sequence (13, 14, 15…). The ⋯ menu does the same on phones
+// and adds "New folder below" and "Merge into…".
+let draggingFolder = null   // { key, parent, index } while a folder is dragged
+
+function folderErr(e) { alert(e?.message || String(e)) }
+
+// Picker for "Move into…" / "Merge into…": every folder in the same section
+function FolderPicker({ projectId, sectionKey, selfKey, mode, onPick, onCancel }) {
+  const [opts, setOpts] = useState(null)
+  const [pick, setPick] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { (async () => {
+    const { data } = await supabase.from('project_doc_folders').select('folder_key, parent_key, label').eq('project_id', projectId)
+    const rows = data || []
+    const tpl = TEMPLATE_FOLDERS.find(t => t.key === sectionKey)
+    const nodes = [...(tpl?.subfolders || []).map(s => ({ folder_key: s.key, parent_key: sectionKey, label: s.label })), ...rows]
+    const kids = k => sortFolders(nodes.filter(n => n.parent_key === k))
+    const out = []
+    const walk = (k, path, depth) => { for (const n of kids(k)) {
+      if (n.folder_key === selfKey || isInside(n.folder_key, selfKey, rows)) continue
+      const p = path ? `${path} › ${n.label}` : n.label
+      out.push({ key: n.folder_key, label: '\u00a0\u00a0'.repeat(depth) + n.label, path: p })
+      if (depth < 6) walk(n.folder_key, p, depth + 1)
+    } }
+    walk(sectionKey, '', 0)
+    setOpts(out)
+  })() }, [projectId, sectionKey, selfKey])
+  return (
+    <div onClick={e => e.stopPropagation()} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '6px 10px 8px', fontSize: 12 }}>
+      <span style={{ color: 'var(--text2)' }}>{mode === 'merge' ? 'Merge everything in this folder into' : 'Move this folder into'}</span>
+      <select value={pick} onChange={e => setPick(e.target.value)} style={{ fontSize: 12, padding: '3px 6px', maxWidth: 360, background: 'var(--surface2)', color: 'var(--text)', border: '0.5px solid var(--border)', borderRadius: 'var(--radius)' }}>
+        <option value="">{opts ? 'Choose a folder…' : 'Loading…'}</option>
+        {mode === 'move' && <option value={sectionKey}>(top of this section)</option>}
+        {(opts || []).map(o => <option key={o.key} value={o.key} title={o.path}>{o.label}</option>)}
+      </select>
+      <button style={BtnG} disabled={!pick || busy} onClick={async () => { setBusy(true); try { await onPick(pick) } finally { setBusy(false) } }}>{busy ? '…' : mode === 'merge' ? 'Merge' : 'Move'}</button>
+      <button style={Btn} onClick={onCancel}>✕</button>
+      {mode === 'merge' && <span style={{ color: 'var(--text3)', flexBasis: '100%' }}>Files and sub-folders move across (same-named sub-folders are combined); this folder is then removed. Nothing is deleted.</span>}
+    </div>
+  )
+}
+
+function SubfolderSection({ projectId, projectName, folder, subfolder, canManage, viewMode, onPreview, onReload, depth = 0, treeVersion, refreshTree, portalTileRoot = null, parentKey = null, customIndex = null, customCount = 0 }) {
   const [open, setOpen] = useState(false)
   const [files, setFiles] = useState([])
   const [childFolders, setChildFolders] = useState([])
@@ -982,6 +1028,10 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
   const [renameVal, setRenameVal] = useState('')
   const [confirmDelFolder, setConfirmDelFolder] = useState(false)
   const [subLabel, setSubLabel] = useState(subfolder.label)
+  useEffect(() => { setSubLabel(subfolder.label) }, [subfolder.label])   // re-numbered elsewhere
+  const [dropZone, setDropZone] = useState(null)        // 'before' | 'after' | 'inside' while a folder is dragged over
+  const [folderPanel, setFolderPanel] = useState(null)  // 'insert' | 'move' | 'merge'
+  const [insertName, setInsertName] = useState('')
   const [fileCount, setFileCount] = useState(0)
   const [zipProgress, setZipProgress] = useState(null)
   const [clientVisible, setClientVisible] = useState(false)
@@ -1228,8 +1278,8 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
     const insertRow = {
       project_id: projectId, parent_key: subfolder.key, folder_key: key, label: newSubName.trim(),
     }
-    if (portalTileRoot) insertRow.client_visible = true
-    await supabase.from('project_doc_folders').insert(insertRow)
+    try { await insertFolder(supabase, projectId, subfolder.key, newSubName, null, TEMPLATE_FOLDERS, portalTileRoot ? { client_visible: true } : {}) }
+    catch (e) { folderErr(e); setSavingSub(false); return }
     setNewSubName(''); setShowAddSub(false); setSavingSub(false); loadChildFolders()
   }
 
@@ -1248,10 +1298,45 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
 
   async function moveSubfolder(key) {
     if (key === subfolder.key) return
-    await supabase.from('project_doc_folders').update({ parent_key: subfolder.key }).eq('folder_key', key).eq('project_id', projectId)
+    try { await moveFolder(supabase, projectId, key, subfolder.key, null, TEMPLATE_FOLDERS) } catch (e) { folderErr(e); return }
     loadChildFolders()
     if (onReload) onReload('__folder_deleted__')
     refreshTree?.()
+  }
+
+  const afterFolderChange = () => { loadChildFolders(); if (onReload) onReload('__folder_deleted__'); refreshTree?.() }
+  // Where a dragged folder would land on this row
+  function zoneFor(e) {
+    const d = draggingFolder
+    if (!d || d.key === subfolder.key) return null
+    const r = e.currentTarget.getBoundingClientRect()
+    const y = (e.clientY - r.top) / Math.max(1, r.height)
+    if (isCustom && parentKey && y < 0.3) return 'before'
+    if (isCustom && parentKey && y > 0.7) return 'after'
+    return isPhotosSubfolder ? null : 'inside'
+  }
+  async function dropFolderHere(zone) {
+    const d = draggingFolder; draggingFolder = null; setDropZone(null)
+    if (!d) return
+    try {
+      if (zone === 'inside') await moveFolder(supabase, projectId, d.key, subfolder.key, null, TEMPLATE_FOLDERS)
+      else {
+        const same = d.parent === parentKey && d.index != null
+        let at = customIndex + (zone === 'after' ? 1 : 0)
+        if (same && d.index < at) at -= 1
+        await moveFolder(supabase, projectId, d.key, parentKey, at, TEMPLATE_FOLDERS)
+      }
+    } catch (e) { folderErr(e) }
+    afterFolderChange()
+  }
+  async function shiftFolder(delta) {
+    try { await moveFolder(supabase, projectId, subfolder.key, parentKey, customIndex + delta, TEMPLATE_FOLDERS) } catch (e) { folderErr(e) }
+    afterFolderChange()
+  }
+  async function insertBelow() {
+    if (!insertName.trim()) return
+    try { await insertFolder(supabase, projectId, parentKey, insertName, customIndex + 1, TEMPLATE_FOLDERS, portalTileRoot && depth > 0 ? { client_visible: true } : {}) } catch (e) { folderErr(e); return }
+    setInsertName(''); setFolderPanel(null); afterFolderChange()
   }
 
   async function zipSubfolder() {
@@ -1304,7 +1389,7 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
   async function onDrop(e) {
     e.preventDefault(); e.stopPropagation()
     const subKey = e.dataTransfer.getData('subfolder')
-    if (subKey) { moveSubfolder(subKey); return }
+    if (subKey) { if (draggingFolder?.key === subKey) await dropFolderHere('inside'); else moveSubfolder(subKey); return }
     const id = e.dataTransfer.getData('text/plain')
     if (id) { moveFile(id); return }
     const drop = await readDropEntries(e)
@@ -1357,10 +1442,16 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
       <UploadProgress uploadState={uploadProgress} />
       <ZipProgressOverlay progress={zipProgress} />
       <div
-        draggable={isCustom && !renaming}
-        onDragStart={e => { if (!isCustom) return; e.stopPropagation(); e.dataTransfer.setData('subfolder', subfolder.key); e.dataTransfer.effectAllowed = 'move' }}
-        onClick={() => setOpen(o => !o)} onDragOver={e => e.preventDefault()} onDrop={isPhotosSubfolder ? undefined : onDrop}
-        style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', paddingLeft: 10 + depth * 12, borderRadius: 'var(--radius)', cursor: 'pointer', background: open ? 'var(--surface2)' : 'transparent', transition: 'background .1s' }}
+        draggable={isCustom && !renaming && canManage}
+        onDragStart={e => { if (!isCustom) return; e.stopPropagation(); draggingFolder = { key: subfolder.key, parent: parentKey, index: customIndex }; e.dataTransfer.setData('subfolder', subfolder.key); e.dataTransfer.effectAllowed = 'move' }}
+        onDragEnd={() => { draggingFolder = null; setDropZone(null) }}
+        onClick={() => setOpen(o => !o)}
+        onDragOver={e => { e.preventDefault(); if (draggingFolder) { e.stopPropagation(); const z = zoneFor(e); if (z !== dropZone) setDropZone(z) } }}
+        onDragLeave={() => setDropZone(null)}
+        onDrop={e => { if (draggingFolder) { e.preventDefault(); e.stopPropagation(); const z = dropZone || zoneFor(e); if (z) dropFolderHere(z); else { draggingFolder = null; setDropZone(null) } return } if (!isPhotosSubfolder) onDrop(e) }}
+        title={isCustom && canManage ? 'Drag to re-order (top / bottom edge of another folder) or onto a folder to move it inside' : undefined}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', paddingLeft: 10 + depth * 12, borderRadius: 'var(--radius)', cursor: 'pointer', background: dropZone === 'inside' ? 'var(--accent-bg, #448a4018)' : open ? 'var(--surface2)' : 'transparent', transition: 'background .1s',
+          boxShadow: dropZone === 'before' ? 'inset 0 3px 0 0 var(--accent, #448a40)' : dropZone === 'after' ? 'inset 0 -3px 0 0 var(--accent, #448a40)' : dropZone === 'inside' ? 'inset 0 0 0 1.5px var(--accent, #448a40)' : 'none' }}
         onMouseEnter={e => { if (!open) e.currentTarget.style.background = 'var(--surface2)' }}
         onMouseLeave={e => { if (!open) e.currentTarget.style.background = 'transparent' }}>
         <div style={{ width: 24, height: 24, borderRadius: 'var(--radius)', background: isCustom ? '#F1EFE8' : folder.color + '20', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
@@ -1429,6 +1520,15 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
                         </>
                       : <button onClick={() => setConfirmDelFolder(true)} style={BtnR} title="Delete">{BIN}</button>
                     }
+                    {parentKey && (
+                      <RowMenu title="Folder order" items={[
+                        { label: 'Move up', onClick: () => shiftFolder(-1), hidden: !(customIndex > 0) },
+                        { label: 'Move down', onClick: () => shiftFolder(1), hidden: !(customIndex < customCount - 1) },
+                        { label: 'New folder below…', onClick: () => setFolderPanel('insert') },
+                        { label: 'Move into…', onClick: () => setFolderPanel('move') },
+                        { label: 'Merge into…', onClick: () => setFolderPanel('merge') },
+                      ]} />
+                    )}
                   </>
                 )}
                 {/* Generate CFF — only on 00-project-information / cff. Lives
@@ -1474,6 +1574,29 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
           <polyline points="6 9 12 15 18 9"/>
         </svg>
       </div>
+      {folderPanel === 'insert' && (
+        <div onClick={e => e.stopPropagation()} style={{ display: 'flex', gap: 6, alignItems: 'center', padding: '6px 10px 8px', paddingLeft: 10 + depth * 12, fontSize: 12 }}>
+          <span style={{ color: 'var(--text2)' }}>New folder below “{bareLabel(subLabel)}” — the ones after it move down</span>
+          <input value={insertName} autoFocus onChange={e => setInsertName(e.target.value)} placeholder="Folder name"
+            onKeyDown={e => { if (e.key === 'Enter') insertBelow(); if (e.key === 'Escape') setFolderPanel(null) }}
+            style={{ fontSize: 12, lineHeight: '24px', padding: '0 8px', border: '0.5px solid var(--border)', borderRadius: 'var(--radius)', background: 'var(--surface2)', color: 'var(--text)', width: 260 }} />
+          <button style={BtnG} onClick={insertBelow}>Add</button>
+          <button style={Btn} onClick={() => { setFolderPanel(null); setInsertName('') }}>✕</button>
+        </div>
+      )}
+      {(folderPanel === 'move' || folderPanel === 'merge') && (
+        <div style={{ paddingLeft: depth * 12 }}>
+          <FolderPicker projectId={projectId} sectionKey={folder.key} selfKey={subfolder.key} mode={folderPanel}
+            onCancel={() => setFolderPanel(null)}
+            onPick={async target => {
+              try {
+                if (folderPanel === 'merge') await mergeFolder(supabase, projectId, subfolder.key, target, TEMPLATE_FOLDERS)
+                else await moveFolder(supabase, projectId, subfolder.key, target, null, TEMPLATE_FOLDERS)
+              } catch (e) { folderErr(e); return }
+              setFolderPanel(null); afterFolderChange()
+            }} />
+        </div>
+      )}
       {open && isPhotosSubfolder && (
         <div style={{ marginLeft: 14 + depth * 12, paddingLeft: 10, borderLeft: '1.5px solid ' + folder.color + '30', paddingTop: 10, paddingBottom: 10 }}>
           {/* Photos subfolder is fed by Telegram — renders its own folder grid,
@@ -1493,9 +1616,10 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
               refreshTree?.()
             }}
             moveTargets={childFolders.map(cf => ({ key: cf.folder_key, label: cf.label }))} />
-          {childFolders.map(cf => (
+          {childFolders.map((cf, ci) => (
             <SubfolderSection key={cf.folder_key} projectId={projectId} projectName={projectName} folder={folder}
               subfolder={{ key: cf.folder_key, label: cf.label, custom: true }}
+              parentKey={subfolder.key} customIndex={ci} customCount={childFolders.length}
               canManage={canManage} viewMode={viewMode} onPreview={onPreview}
               onReload={id => { if (id === '__folder_deleted__') loadChildFolders(); else setFiles(prev => prev.filter(f => f.id !== id)) }}
               depth={depth + 1} treeVersion={treeVersion} refreshTree={refreshTree}
@@ -1784,9 +1908,9 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
   async function addCustomSubfolder() {
     if (!newFolderName.trim()) return
     setSavingFolder(true)
-    const key = folder.key + '-custom-' + Date.now()
-    await supabase.from('project_doc_folders').insert({ project_id: projectId, parent_key: folder.key, folder_key: key, label: newFolderName.trim() })
-    setSubfolders(prev => [...prev, { key, label: newFolderName.trim(), custom: true }])
+    try { await insertFolder(supabase, projectId, folder.key, newFolderName, null, TEMPLATE_FOLDERS) }
+    catch (e) { folderErr(e); setSavingFolder(false); return }
+    await loadCustomSubfolders()
     setNewFolderName(''); setShowAddFolder(false); setSavingFolder(false)
   }
 
@@ -1921,7 +2045,8 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
   }
 
   async function moveSubfolderToRoot(key) {
-    await supabase.from('project_doc_folders').update({ parent_key: folder.key }).eq('folder_key', key).eq('project_id', projectId)
+    draggingFolder = null
+    try { await moveFolder(supabase, projectId, key, folder.key, null, TEMPLATE_FOLDERS) } catch (e) { folderErr(e); return }
     loadCustomSubfolders()
     refreshTree?.()
   }
@@ -2309,6 +2434,8 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <SubfolderSection projectId={projectId} projectName={projectName} folder={folder} subfolder={sf}
+                  parentKey={folder.key} customIndex={sf.custom ? subfolders.filter(x => x.custom).indexOf(sf) : null}
+                  customCount={subfolders.filter(x => x.custom).length}
                   canManage={canManage} viewMode={viewMode} onPreview={openPreview}
                   onReload={id => {
                     if (id === '__folder_deleted__') loadCustomSubfolders()
