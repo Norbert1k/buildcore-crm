@@ -200,7 +200,8 @@ async function googleToken() {
 async function drive(path: string, params: Record<string, string> = {}) {
   const u = new URL(`https://www.googleapis.com/drive/v3/${path}`)
   for (const [k, v] of Object.entries({ supportsAllDrives: "true", ...params })) u.searchParams.set(k, v)
-  const r = await fetch(u, { headers: { Authorization: `Bearer ${await googleToken()}` } })
+  // Never wait on Google for ever: a hung request would take the whole run with it
+  const r = await fetch(u, { headers: { Authorization: `Bearer ${await googleToken()}` }, signal: AbortSignal.timeout(params.alt === "media" ? 60_000 : 20_000) })
   if (!r.ok) throw new Error(`Drive ${path} ${r.status}: ${(await r.text()).slice(0, 200)}`)
   return r
 }
@@ -243,19 +244,28 @@ function notForCrm(name: string, path: string | null, folderMap: Record<string, 
   return null
 }
 
-async function discover(settings: any) {
-  // Look back a little before the newest file already seen, so nothing slips
-  // through; the unique (source, source_file_id) key stops double entries.
-  const { data: newest } = await sb.from("intake_items").select("source_created_at")
-    .eq("source", "gdrive").order("source_created_at", { ascending: false, nullsFirst: false }).limit(1)
+async function discover(settings: any, budgetMs = 40_000) {
+  // Drive is read in order of when files were added, from a saved bookmark
+  // (intake_settings.drive_cursor). The bookmark moves past EVERY file looked
+  // at — including the many that aren't for the Inbox (photos, Quant's data…) —
+  // so a burst of other files can't stall it. Without the bookmark (older
+  // database) it falls back to "newest Inbox file minus 2 hours".
+  const t0 = Date.now()
+  const hasCursor = "drive_cursor" in settings
   const startFrom = new Date(settings.start_from).getTime()
-  const seen = newest?.[0]?.source_created_at ? new Date(newest[0].source_created_at).getTime() - 2 * 3600_000 : 0
-  const since = new Date(Math.max(startFrom, seen)).toISOString()
+  let since: string
+  if (hasCursor && settings.drive_cursor) since = new Date(Math.max(startFrom, new Date(settings.drive_cursor).getTime())).toISOString()
+  else {
+    const { data: newest } = await sb.from("intake_items").select("source_created_at")
+      .eq("source", "gdrive").order("source_created_at", { ascending: false, nullsFirst: false }).limit(1)
+    const seen = newest?.[0]?.source_created_at ? new Date(newest[0].source_created_at).getTime() - 2 * 3600_000 : 0
+    since = new Date(Math.max(startFrom, seen)).toISOString()
+  }
 
-  let added = 0, pageToken = ""
-  for (let page = 0; page < 5; page++) {
+  let added = 0, pageToken = "", last = "", caughtUp = false, looked = 0
+  for (let page = 0; page < 10 && Date.now() - t0 < budgetMs; page++) {
     const params: Record<string, string> = {
-      q: `createdTime > '${since}' and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+      q: `createdTime >= '${since}' and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
       fields: "nextPageToken, files(id,name,mimeType,size,md5Checksum,createdTime,parents)",
       orderBy: "createdTime", pageSize: "200", includeItemsFromAllDrives: "true", corpora: "allDrives",
     }
@@ -263,9 +273,13 @@ async function discover(settings: any) {
     const d = await (await drive("files", params)).json()
     const rows = []
     for (const f of d.files || []) {
+      if (Date.now() - t0 > budgetMs) break
+      last = f.createdTime || last; looked++
+      // Photos, archives and data files are skipped before any folder look-ups
+      if (NOT_FOR_CRM_EXT.test(String(f.name || ""))) continue
       const path = await pathInside(f.parents, settings.drive_folder_id)
       if (path == null) continue
-      // Photos, zips, working files and skipped folders never enter the Inbox at all
+      // Zips, working files and skipped folders never enter the Inbox at all
       if (notForCrm(f.name, path, settings.folder_map || {})) continue
       rows.push({
         source: "gdrive", source_file_id: f.id, file_name: f.name, mime_type: f.mimeType,
@@ -278,7 +292,13 @@ async function discover(settings: any) {
       added += data?.length || 0
     }
     pageToken = d.nextPageToken || ""
-    if (!pageToken) break
+    if (!pageToken && Date.now() - t0 <= budgetMs) { caughtUp = true; break }
+  }
+  if (hasCursor && last) {
+    // Caught up: keep a 10-minute overlap so a file Drive shows a little late isn't missed.
+    // Mid-backlog: carry on exactly from the last file looked at.
+    const next = caughtUp ? new Date(Math.max(new Date(since).getTime(), new Date(last).getTime() - 10 * 60_000)).toISOString() : last
+    await sb.from("intake_settings").update({ drive_cursor: next }).eq("id", 1)
   }
   return added
 }
@@ -1696,7 +1716,8 @@ async function run() {
   const { data: settings } = await sb.from("intake_settings").select("*").eq("id", 1).maybeSingle()
   if (!settings?.drive_folder_id) return { ok: false, note: "No Google Drive folder set (Inbox › Settings)" }
   let added = 0, note = ""
-  try { added = await discover(settings) } catch (e) { note = "Drive: " + String((e as Error).message || e) }
+  // Finding new files is time-boxed, so reading always gets its share of the run
+  try { added = await discover(settings, 40_000) } catch (e) { note = "Drive: " + String((e as Error).message || e) }
 
   const ctx = await loadContext()
   senderMemo.clear()
