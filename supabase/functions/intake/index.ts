@@ -1295,6 +1295,12 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
     const replacing = Array.isArray(d.replace_file_ids) && d.replace_file_ids.length > 0
     const { data: dup } = replacing ? { data: [] } : await sb.from("project_doc_files").select("id").eq("project_id", p.id).eq("folder_key", folder).eq("file_name", item.file_name).limit(1)
     if (dup?.length) return { status: "duplicate", filed_to: { ...out, project_id: p.id, label: `Already in ${p.project_name}` } }
+    // Uploaded by hand under another name (the Inbox was behind): same exact size in this section in the last 60 days
+    if (!replacing && Number(item.file_size) > 0) {
+      const since = new Date(Date.now() - 60 * 86400_000).toISOString()
+      const { data: twin } = await sb.from("project_doc_files").select("id, file_name").eq("project_id", p.id).eq("folder_key", folder).eq("file_size", Number(item.file_size)).gte("created_at", since).limit(1)
+      if (twin?.length) return { status: "duplicate", filed_to: { ...out, project_id: p.id, label: `Already in ${p.project_name} as ${twin[0].file_name}` } }
+    }
     const path = sub ? `projects/${p.id}/${folder}/${sub}/${stamp}` : `projects/${p.id}/${folder}/${stamp}`
     // Our progress report: shown like one published from the CRM (the client already has it by email)
     const isReport = folder === "05-progress-report"
