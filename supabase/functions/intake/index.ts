@@ -36,6 +36,12 @@ import JSZip from "https://esm.sh/jszip@3.10.1"
 const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY")
 const CRON_KEY = Deno.env.get("INTAKE_CRON_KEY") || ""
 const MODEL = Deno.env.get("CLAUDE_MODEL") || "claude-sonnet-5-5"   // set the CLAUDE_MODEL secret to switch every CRM function at once
+// Second look: files the first read left in To check get a stronger model with more to go on
+const REVIEW_MODEL = Deno.env.get("REVIEW_MODEL") || "claude-opus-5-5"
+const REVIEW_DAILY_CAP = Number(Deno.env.get("REVIEW_DAILY_CAP")) || 120   // second looks per day (cost cap)
+// Problems with the Anthropic account or service, not with the file — never counted as a failed read
+const OUTAGE = /Claude (401|402|403|429|500|502|503|529)\b|credit balance|overloaded|rate.?limit/i
+let outage = ""   // set during a run: no more files are started, and an alert is raised
 const BUCKET = "project-docs"
 const TASK_BUCKET = "task-files"
 const FILERS = ["admin", "project_manager", "operations_manager", "project_director", "document_controller"]
@@ -461,7 +467,7 @@ const cacheNote = () => {
 
 // Big PDFs are opened one at a time across the workers (pdf-lib needs a lot of memory)
 let heavyLock: Promise<unknown> = Promise.resolve()
-async function readWithClaude(system: string, item: any, bytes: Uint8Array, hint = "", light = false) {
+async function readWithClaude(system: string, item: any, bytes: Uint8Array, hint = "", light = false, model = MODEL) {
   const isPdf = extOf(item.file_name) === "pdf" || item.mime_type === "application/pdf"
   const parts = isPdf && !light && bytes.length > 4_000_000
     ? await (heavyLock = heavyLock.then(() => contentFor(item.file_name, item.mime_type || "", bytes), () => contentFor(item.file_name, item.mime_type || "", bytes))) as any[]
@@ -474,7 +480,7 @@ async function readWithClaude(system: string, item: any, bytes: Uint8Array, hint
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
     body: JSON.stringify({
-      model: MODEL, max_tokens: 3000,
+      model, max_tokens: 3000,
       // The job/subcontractor lists are the same for every file in a run → cached
       system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content }],
@@ -1610,6 +1616,117 @@ async function recheckWaiting(ctx: any, threshold: number, trial: boolean, budge
   return { checked, filed }
 }
 
+// ─── Second look ─────────────────────────────────────────────────────────────
+// What the first read couldn't settle (what it is, which job, which folder) gets
+// read again by a stronger model that also sees the email it came with, the other
+// attachments of that email, where this sender's files have gone, and why the
+// first read held back. Sure now → filed; otherwise one clear question for a person.
+const outageText = (m: string) => /credit balance/i.test(m) ? "Anthropic credit has run out"
+  : /429|rate.?limit/i.test(m) ? "Anthropic rate limit" : /401|403/.test(m) ? "Anthropic key rejected" : "Anthropic service busy"
+async function outageAlert(msg: string) {
+  await raiseAlert({ key: `intake_outage:${new Date().toISOString().slice(0, 10)}`, kind: "intake_outage",
+    severity: /credit|401|403/i.test(msg) ? "urgent" : "soon", title: `Inbox paused — ${outageText(msg)}`,
+    detail: `The Inbox stopped reading files: ${msg.slice(0, 160)}. Nothing is lost — files wait and are read once this is sorted${/credit/i.test(msg) ? " (top up at console.anthropic.com › Billing)" : ""}.` })
+}
+const REVIEWABLE = ["Not sure what this is", "Couldn't tell which job", "Not sure which sub-folder", "Not sure it's a", "Not sure it’s a",
+  "This job has a folder per building", "Probably "]
+const reviewable = (reason: string) => REVIEWABLE.some(r => String(reason || "").startsWith(r))
+
+async function fileBytes(item: any): Promise<Uint8Array | null> {
+  if (item.staged_path) {
+    const { data } = await sb.storage.from(BUCKET).download(item.staged_path)
+    if (data) return new Uint8Array(await data.arrayBuffer())
+  }
+  if (item.source === "gdrive" && item.source_file_id) return new Uint8Array(await (await drive(`files/${item.source_file_id}`, { alt: "media" })).arrayBuffer())
+  return null
+}
+
+// The email an attachment came with (Power Automate saves its text with the same "date_time - sender -" start)
+async function emailContext(item: any) {
+  const pre = String(item.file_name).match(/^(\d{4}-\d{2}-\d{2}[_ ]\d{3,4}\s*-\s*[^\s@]+@[^\s]+\s*-)/)?.[1]
+  if (!pre) return { email: "", siblings: "" }
+  const { data: rows } = await sb.from("intake_items").select("id, file_name, staged_path, source, source_file_id, mime_type, status, doc_type, guess, filed_to")
+    .like("file_name", pre.replace(/[%_]/g, "\\$&") + "%").neq("id", item.id).limit(25)
+  let email = ""
+  const mail = (rows || []).find((r: any) => / - EMAIL - /.test(r.file_name))
+  if (mail) {
+    try { email = new TextDecoder().decode((await fileBytes(mail)) || new Uint8Array()).replace(/\s+\n/g, "\n").slice(0, 7000) } catch { /* none */ }
+  }
+  const siblings = (rows || []).filter((r: any) => r !== mail).slice(0, 12).map((r: any) => {
+    const g = r.guess || {}
+    return `- ${cleanName(r.file_name)}: ${r.doc_type || g.doc_type || "?"}${r.filed_to?.label ? ` → filed: ${r.filed_to.label}` : g.project_id ? ` → job ${g.project_id} (${num(g.project_confidence) ?? "?"})` : ""}`
+  }).join("\n")
+  return { email, siblings }
+}
+
+async function reviewWaiting(threshold: number, trial: boolean, onlyId: string | null = null) {
+  const started = Date.now(), BUDGET = 105_000
+  outage = ""
+  const today = new Date().toISOString().slice(0, 10)
+  const { count: usedToday } = await sb.from("intake_items").select("id", { count: "exact", head: true }).gte("guess->>_reviewed_at", today)
+  let room = onlyId ? 1 : Math.max(0, REVIEW_DAILY_CAP - (usedToday || 0))
+  if (!room) return { ok: true, reviewed: 0, note: `Daily limit of ${REVIEW_DAILY_CAP} second looks reached` }
+  let q = sb.from("intake_items").select("*").eq("status", "to_check").is("guess->>_reviewed_at", null)
+  q = onlyId ? q.eq("id", onlyId) : q.order("created_at", { ascending: false }).limit(60)
+  const { data: rows } = await q
+  const items = (rows || []).filter((r: any) => onlyId || reviewable(r.reason))
+  if (!items.length) return { ok: true, reviewed: 0, filed: 0 }
+  const ctx = await loadContext()
+  senderMemo.clear()
+  const rules = await loadRules(await sb.from("intake_settings").select("*").eq("id", 1).maybeSingle().then((r: any) => r.data || {}))
+  const lessons = await loadLessons().catch(() => "")
+  const system = systemPrompt(ctx)
+    + (rules ? `\n\nRules learned from how CCG's team files (follow them unless the file clearly says otherwise):\n${rules}` : "")
+    + (lessons ? `\n\nThe team's latest corrections (newest first) — follow the same patterns for similar files:\n${lessons}` : "")
+    + `\n\nYou are the second look. A quicker first read couldn't settle this file and left it for a person. You also get the email it came with, the other attachments of that email and where this sender's files have gone. Use all of it. Be decisive where the evidence is clear (an address, a job ref, a drawing number, the email's subject or thread), and only stay below the confidence threshold when a person genuinely has to decide. When you do, put one short, specific question for the person in "reason".`
+  let reviewed = 0, filed = 0
+  for (const item of items) {
+    if (!room || Date.now() - started > BUDGET || outage) break
+    room--; reviewed++
+    const first = item.guess || {}
+    const mark = (g: any) => ({ ...g, _reviewed_at: new Date().toISOString(), _first: { doc_type: first.doc_type, project_id: first.project_id, reason: item.reason } })
+    try {
+      const bytes = await fileBytes(item)
+      if (!bytes) { await sb.from("intake_items").update({ guess: mark(first), updated_at: new Date().toISOString() }).eq("id", item.id); continue }
+      const { email, siblings } = await emailContext(item)
+      const sj = await senderJob(senderOf(item.file_name), ctx).catch(() => null)
+      const sjName = sj ? ctx.projects.find((p: any) => p.id === sj)?.project_name : null
+      const hint = [
+        `Why the first read held back: ${item.reason}`,
+        first.doc_type && `First read thought: ${first.doc_type}${first.summary ? " — " + first.summary : ""}${first.project_id ? ` · job ${first.project_id} (confidence ${num(first.project_confidence) ?? "?"})` : ""}`,
+        sjName && `This sender's earlier files mostly went to: ${sj} | ${sjName}`,
+        siblings && `Other attachments of the same email:\n${siblings}`,
+        email && `The email this came with:\n"""\n${email}\n"""`,
+      ].filter(Boolean).join("\n\n")
+      const g = await readWithClaude(system, item, bytes, hint, false, REVIEW_MODEL)
+      if ((!g.project_id || (num(g.project_confidence) ?? 0) < 0.7) && sj && !first._conflict) {
+        g.project_id = sj; g.project_confidence = Math.max(num(g.project_confidence) ?? 0, 0.86)
+        g.reason = `${g.reason ? g.reason + " — " : ""}this sender's files go to ${sjName || "this job"}`
+      }
+      const plan: Plan = await planFor(g, item, ctx, threshold)
+      const base = { doc_type: g.doc_type || item.doc_type, summary: g.summary || item.summary,
+        confidence: Math.min(num(g.type_confidence) ?? 0, g.project_id ? (num(g.project_confidence) ?? 0) : 1), last_error: null, updated_at: new Date().toISOString() }
+      if (plan.status !== "filed" || trial) {
+        await sb.from("intake_items").update({ ...base, status: plan.status === "filed" ? "to_check" : plan.status,
+          reason: `Second look: ${plan.status === "filed" ? "Trial — ready to file" : (g.reason && plan.status === "to_check" ? String(g.reason).slice(0, 200) : plan.reason)}`,
+          guess: mark(plan.decision ? { ...g, _plan: plan.decision } : g) }).eq("id", item.id)
+        continue
+      }
+      item.guess = g
+      const res = await fileItem(item, plan.decision, null)
+      await sb.from("intake_items").update({ ...base, status: res.status, reason: `${plan.reason} (second look)`, filed_to: res.filed_to,
+        filed_at: new Date().toISOString(), filed_by: null, guess: mark(g) }).eq("id", item.id)
+      if (res.status === "filed") filed++
+    } catch (e) {
+      const msg = String((e as Error).message || e)
+      if (OUTAGE.test(msg)) { outage ||= msg; reviewed--; break }
+      await sb.from("intake_items").update({ guess: mark(first), last_error: msg.slice(0, 300), updated_at: new Date().toISOString() }).eq("id", item.id)
+    }
+  }
+  if (outage) await outageAlert(outage)
+  return { ok: !outage, reviewed, filed, ...(outage ? { paused: outageText(outage) } : {}), ...cacheNote() }
+}
+
 // ─── One file, start to finish ───────────────────────────────────────────────
 const JUNK = /^(image\d{3}\.(png|jpe?g|gif)|winmail\.dat|.*\.(ics|vcf|p7s|htm|html))$/i
 
@@ -1709,6 +1826,13 @@ async function processItem(item: any, ctx: any, system: string, threshold: numbe
     const res = await fileItem(item, plan.decision, null)
     return upd({ ...base, status: res.status, reason: plan.reason, filed_to: res.filed_to, filed_at: new Date().toISOString(), filed_by: null })
   } catch (e) {
+    const msg = String((e as Error).message || e)
+    // Out of credit / overloaded / rate-limited: the file is fine — put it back as it was and stop the run
+    if (OUTAGE.test(msg)) {
+      outage ||= msg
+      return upd({ attempts: item.attempts || 0, last_error: msg.slice(0, 500),
+        ...(item.staged_path ? { staged_path: item.staged_path, file_size: item.file_size } : {}) })
+    }
     const attempts = (item.attempts || 0) + 1
     return upd({ status: attempts >= 3 ? "to_check" : "error", attempts, last_error: String((e as Error).message || e).slice(0, 500),
       ...(item.staged_path ? { staged_path: item.staged_path, file_size: item.file_size } : {}),
@@ -1718,6 +1842,7 @@ async function processItem(item: any, ctx: any, system: string, threshold: numbe
 
 async function run() {
   const started = Date.now()
+  outage = ""
   Object.assign(CACHE, { read: 0, written: 0, uncached: 0 })
   const { data: settings } = await sb.from("intake_settings").select("*").eq("id", 1).maybeSingle()
   if (!settings?.drive_folder_id) return { ok: false, note: "No Google Drive folder set (Inbox › Settings)" }
@@ -1749,7 +1874,7 @@ async function run() {
   let inFlight = 0, exclusive = false, wantBig = 0
   const nap = () => new Promise(r => setTimeout(r, 150))
   async function worker() {
-    while (next < queue.length && Date.now() - started < TIME_BUDGET_MS) {
+    while (next < queue.length && Date.now() - started < TIME_BUDGET_MS && !outage) {
       const item = queue[next++]
       const big = (item.file_size || 0) > 3_000_000
       if (big) { wantBig++; while (exclusive || inFlight > 0) await nap(); wantBig--; exclusive = true }
@@ -1772,9 +1897,10 @@ async function run() {
   // Time left over: give waiting To check items another look with what's been learned
   let rechecked: any = null
   const spare = TIME_BUDGET_MS - (Date.now() - started) - 10_000
-  if (spare > 5_000) rechecked = await recheckWaiting(ctx, threshold, settings.trial !== false, spare).catch(e => { console.warn("[intake] recheck", e); return null })
+  if (outage) await outageAlert(outage)
+  if (spare > 5_000 && !outage) rechecked = await recheckWaiting(ctx, threshold, settings.trial !== false, spare).catch(e => { console.warn("[intake] recheck", e); return null })
   const { count: left } = await sb.from("intake_items").select("id", { count: "exact", head: true }).eq("status", "pending")
-  const summary = `${added} new · ${done} read · ${left || 0} waiting${rechecked?.filed ? ` · ${rechecked.filed} filed from To check` : ""}${learned ? ` · learned ${learned.rules} rules` : ""}${note ? " · " + note : ""}`
+  const summary = `${added} new · ${done} read · ${left || 0} waiting${rechecked?.filed ? ` · ${rechecked.filed} filed from To check` : ""}${learned ? ` · learned ${learned.rules} rules` : ""}${outage ? " · paused: " + outageText(outage) : ""}${note ? " · " + note : ""}`
   await sb.from("intake_settings").update({ last_run_at: new Date().toISOString(), last_run_note: summary }).eq("id", 1)
   return { ok: !note, added, read: done, waiting: left || 0, note: summary, ...(rechecked ? { rechecked } : {}), ...(learned ? { learned } : {}), ...cacheNote() }
 }
@@ -1802,7 +1928,7 @@ Deno.serve(async (req) => {
     const { data: prof } = await sb.from("profiles").select("id, role").eq("id", u.user.id).maybeSingle()
     if (!prof || !FILERS.includes(prof.role)) return json({ error: "Your role can't file documents" }, 403)
     actorId = prof.id
-  } else if (action !== "run" && action !== "datasheets" && action !== "xero" && action !== "resort" && action !== "learn") {
+  } else if (action !== "run" && action !== "datasheets" && action !== "xero" && action !== "resort" && action !== "learn" && action !== "review") {
     return json({ error: "Schedule can only run" }, 403)
   }
 
@@ -1816,6 +1942,11 @@ Deno.serve(async (req) => {
     }
 
     if (action === "datasheets") return json(await findDatasheets(cron ? 4 : 3))
+    if (action === "review") {
+      const { data: s } = await sb.from("intake_settings").select("enabled, trial, auto_threshold").eq("id", 1).maybeSingle()
+      if (cron && !s?.enabled) return json({ ok: true, skipped: "Switched off in Inbox › Settings" })
+      return json(await reviewWaiting(Number(s?.auto_threshold) || 0.85, s?.trial !== false, isUuid(body.item_id) ? body.item_id : null))
+    }
     if (action === "learn") {
       const { data: st } = await sb.from("intake_settings").select("*").eq("id", 1).maybeSingle()
       const r = await maybeLearn(st, true)
