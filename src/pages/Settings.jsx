@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { supabase } from '../lib/supabase'
+import { supabase, resetRedirect } from '../lib/supabase'
 import { ROLES, ROLE_PERMISSIONS, sortBy } from '../lib/utils'
 import { Avatar, Pill, Spinner, Modal, Field, IconPlus, IconEdit, PasswordInput } from '../components/ui'
 import { useAuth } from '../lib/auth'
@@ -924,45 +924,74 @@ function TwoFAModal({ onClose, profile }) {
 }
 
 // ── Change Password Modal ─────────────────────────────────────
-function ChangePasswordModal({ onClose }) {
+// Checks the current password (and the authenticator code, for accounts with
+// two-step verification — Supabase only lets a 2FA account change its password
+// from a fully verified session). Forgot the current one? Email a reset link.
+export function ChangePasswordModal({ onClose }) {
   const [current, setCurrent] = useState('')
   const [newPass, setNewPass] = useState('')
   const [confirm, setConfirm] = useState('')
+  const [code, setCode] = useState('')
+  const [factorId, setFactorId] = useState(null)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
+  const [linkSent, setLinkSent] = useState('')
   const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    supabase.auth.mfa.listFactors().then(({ data }) => {
+      const totp = data?.totp?.find(f => f.status === 'verified')
+      if (totp) setFactorId(totp.id)
+    }).catch(() => {})
+  }, [])
 
   async function changePassword() {
     setError('')
     if (!newPass || newPass.length < 8) { setError('New password must be at least 8 characters'); return }
     if (newPass !== confirm) { setError('Passwords do not match'); return }
     if (newPass === current) { setError('New password must be different from your current password'); return }
+    if (factorId && !/^\d{6}$/.test(code)) { setError('Enter the 6-digit code from your authenticator app'); return }
     setSaving(true)
-
-    // Re-authenticate first with current password to verify identity
-    const { data: { user } } = await supabase.auth.getUser()
-    const { error: signInError } = await supabase.auth.signInWithPassword({
-      email: user.email,
-      password: current,
-    })
-    if (signInError) { setError('Current password is incorrect'); setSaving(false); return }
-
-    // Update password
-    const { error: updateError } = await supabase.auth.updateUser({ password: newPass })
-    setSaving(false)
-    if (updateError) { setError(updateError.message); return }
-    setSuccess(true)
+    try {
+      // Re-authenticate first with current password to verify identity
+      const { data: { user } } = await supabase.auth.getUser()
+      const { error: signInError } = await supabase.auth.signInWithPassword({ email: user.email, password: current })
+      if (signInError) { setError('Current password is incorrect'); return }
+      // Two-step verification: the fresh sign-in needs the authenticator code too
+      if (factorId) {
+        const { data: ch, error: ce } = await supabase.auth.mfa.challenge({ factorId })
+        if (ce) { setError(ce.message); return }
+        const { error: ve } = await supabase.auth.mfa.verify({ factorId, challengeId: ch.id, code })
+        if (ve) { setError('Incorrect authenticator code — try the current one'); return }
+      }
+      const { error: updateError } = await supabase.auth.updateUser({ password: newPass })
+      if (updateError) { setError(/same|different from the old/i.test(updateError.message) ? 'Choose a password different from your current one' : updateError.message); return }
+      try { await supabase.from('profiles').update({ must_change_password: false }).eq('id', user.id) } catch { /* optional */ }
+      setSuccess(true)
+    } finally { setSaving(false) }
   }
 
+  async function sendResetLink() {
+    setError('')
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user?.email) return
+    setSaving(true)
+    const { error: e } = await supabase.auth.resetPasswordForEmail(user.email, { redirectTo: resetRedirect() })
+    setSaving(false)
+    if (e) { setError(/rate|security purposes|too many/i.test(e.message) ? 'Too many reset emails requested — wait a few minutes and try again.' : e.message); return }
+    setLinkSent(user.email)
+  }
+
+  const done = success || linkSent
   return (
     <Modal open onClose={onClose} title="Change Password" size="sm"
       footer={
-        success ? (
+        done ? (
           <button className="btn btn-primary" onClick={onClose}>Done</button>
         ) : (
           <>
             <button className="btn" onClick={onClose}>Cancel</button>
-            <button className="btn btn-primary" onClick={changePassword} disabled={saving || !current || !newPass || !confirm}>
+            <button className="btn btn-primary" onClick={changePassword} disabled={saving || !current || !newPass || !confirm || (factorId && code.length !== 6)}>
               {saving ? 'Updating...' : 'Update Password'}
             </button>
           </>
@@ -974,6 +1003,12 @@ function ChangePasswordModal({ onClose }) {
           <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 8 }}>Password updated successfully</div>
           <div style={{ fontSize: 14, color: 'var(--text2)' }}>Your new password is now active.</div>
         </div>
+      ) : linkSent ? (
+        <div style={{ textAlign: 'center', padding: '10px 0' }}>
+          <div style={{ fontSize: 48, marginBottom: 12 }}>📧</div>
+          <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 8 }}>Reset link sent</div>
+          <div style={{ fontSize: 14, color: 'var(--text2)', lineHeight: 1.6 }}>We've emailed <strong>{linkSent}</strong> from noreply@cltd.co.uk. Open the link to choose a new password — it works once and expires in an hour.</div>
+        </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {error && (
@@ -984,12 +1019,24 @@ function ChangePasswordModal({ onClose }) {
           <Field label="Current Password">
             <PasswordInput value={current} onChange={e => setCurrent(e.target.value)} placeholder="Enter your current password" autoFocus />
           </Field>
+          <div style={{ marginTop: -8, fontSize: 13 }}>
+            <button type="button" className="btn-link" onClick={sendResetLink} disabled={saving}
+              style={{ background: 'none', border: 0, padding: 0, color: 'var(--accent, var(--green))', cursor: 'pointer', font: 'inherit', textDecoration: 'underline' }}>
+              Forgot your current password? Email me a reset link
+            </button>
+          </div>
           <Field label="New Password">
             <PasswordInput value={newPass} onChange={e => setNewPass(e.target.value)} placeholder="Min. 8 characters" />
           </Field>
           <Field label="Confirm New Password">
             <PasswordInput value={confirm} onChange={e => setConfirm(e.target.value)} placeholder="Repeat new password" />
           </Field>
+          {factorId && (
+            <Field label="Authenticator Code">
+              <input className="input" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                inputMode="numeric" autoComplete="one-time-code" placeholder="6-digit code from your app" maxLength={6} />
+            </Field>
+          )}
           {newPass && (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {[

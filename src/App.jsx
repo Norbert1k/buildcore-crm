@@ -2,7 +2,7 @@ import { useEffect, useState, lazy, Suspense } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from './lib/auth'
 import { ROLE_PERMISSIONS } from './lib/utils'
-import { supabase } from './lib/supabase'
+import { supabase, recovery } from './lib/supabase'
 import Sidebar from './components/Sidebar'
 import Login from './pages/Login'
 import GlobalSearch from './components/GlobalSearch'
@@ -525,7 +525,10 @@ function LiveReminderPopup({ reminder, onClose, onAfterAction }) {
 
 function AppRoutes() {
   const { user, loading } = useAuth()
+  const { pathname } = useLocation()
   if (loading) return null
+  // Back from a reset email but landed elsewhere: choose the new password first
+  if (recovery.pending && pathname !== '/login') return <Navigate to="/login?reset=1" replace />
   return (
     <Routes>
       <Route path="/login" element={!user ? <Login /> : <Login />} />

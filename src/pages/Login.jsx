@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useAuth } from '../lib/auth'
 import { useNavigate, useLocation } from 'react-router-dom'
-import { supabase } from '../lib/supabase'
+import { supabase, recoveryLanding, recoveryLinkError, resetRedirect, recovery } from '../lib/supabase'
 import logoWhite from '../assets/brand/logo_white.png'
 import markWhite from '../assets/brand/mark_white.png'
 
@@ -20,6 +20,8 @@ export default function Login() {
   const [confirmPass, setConfirmPass] = useState('')
   const [passError, setPassError] = useState('')
   const [passLoading, setPassLoading] = useState(false)
+  // Forgot password: request a link, then (back from the email) set a new password
+  const [recovering, setRecovering] = useState(recoveryLanding && !recoveryLinkError)
   // Pre-login division choice (Construction / Fit-Out). Persisted; validated
   // after sign-in by the auth provider against the divisions the account
   // actually holds — a single-division user lands in their division
@@ -38,6 +40,71 @@ export default function Login() {
       setStep('2fa')
     }
   }, [location.state, user])
+
+  // Back from the reset email: once the link's session is in, ask for a new password
+  // (after the authenticator code, for accounts that use two-step verification)
+  useEffect(() => {
+    if (recoveryLinkError) { setStep('forgot'); setError(recoveryLinkError); return }
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(event => {
+      if (event === 'PASSWORD_RECOVERY') { recovery.pending = true; setRecovering(true) }
+    })
+    return () => subscription.unsubscribe()
+  }, [])
+  useEffect(() => {
+    if (!recovering || !user || step === 'reset' || step === '2fa') return
+    ;(async () => {
+      try {
+        const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+        if (aal?.nextLevel === 'aal2' && aal?.currentLevel !== 'aal2') {
+          const { data: fd } = await supabase.auth.mfa.listFactors()
+          const totp = fd?.totp?.find(f => f.status === 'verified')
+          if (totp) { setFactorId(totp.id); setStep('2fa'); return }
+        }
+      } catch { /* no two-step verification */ }
+      setStep('reset')
+    })()
+  }, [recovering, user, step])
+
+  async function handleForgot(e) {
+    e.preventDefault()
+    setError(''); setLoading(true)
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: resetRedirect() })
+    setLoading(false)
+    // Same message whether or not the address has an account — only rate limits are shown
+    if (error && /rate|security purposes|too many/i.test(error.message)) { setError('Too many reset emails requested — please wait a few minutes and try again.'); return }
+    setStep('forgot_sent')
+  }
+
+  async function handleReset(e) {
+    e.preventDefault()
+    setPassError('')
+    if (newPass.length < 8) { setPassError('Password must be at least 8 characters'); return }
+    if (newPass !== confirmPass) { setPassError('Passwords do not match'); return }
+    setPassLoading(true)
+    const { error } = await supabase.auth.updateUser({ password: newPass })
+    if (error) {
+      setPassLoading(false)
+      setPassError(/same|different from the old/i.test(error.message) ? 'Choose a password different from your old one' : error.message)
+      return
+    }
+    try {
+      const { data: { user: u } } = await supabase.auth.getUser()
+      if (u) await supabase.from('profiles').update({ must_change_password: false }).eq('id', u.id)
+    } catch { /* optional */ }
+    setPassLoading(false)
+    setRecovering(false)
+    recovery.pending = false
+    markMfaVerified()
+    window.history.replaceState(null, '', '/login')
+    navigate('/')
+  }
+
+  async function cancelReset() {
+    recovery.pending = false
+    setRecovering(false); setNewPass(''); setConfirmPass(''); setPassError('')
+    window.history.replaceState(null, '', '/login')
+    await switchAccount()
+  }
 
   async function handleLogin(e) {
     e.preventDefault()
@@ -83,6 +150,8 @@ export default function Login() {
 
       // MFA verified — mark it in auth context
       markMfaVerified()
+      // Came from a reset email: now choose the new password
+      if (recovering) { setCode(''); setStep('reset'); return }
 
       // Check forced password change
       try {
@@ -115,7 +184,7 @@ export default function Login() {
 
   async function switchAccount() {
     try { await signOut() } catch { /* already signed out */ }
-    setCode(''); setError(''); setFactorId(''); setStep('login')
+    setCode(''); setError(''); setFactorId(''); setRecovering(false); setStep('login')
   }
 
   const fitout = chosenDivision === 'fitout'
@@ -154,6 +223,7 @@ export default function Login() {
                   {loading ? 'Signing in…' : <>Sign in <IconArrow /></>}
                 </button>
               </form>
+              <button type="button" className="lg-link" onClick={() => { setError(''); setStep('forgot') }}>Forgot your password? <b>Reset it</b></button>
               <div className="lg-secure"><IconShield />Secure sign-in · two-factor protected</div>
             </>
           )}
@@ -162,7 +232,7 @@ export default function Login() {
             <>
               <div className="lg-badge"><IconPhone /></div>
               <h1 className="lg-h center">Two-step verification</h1>
-              <p className="lg-sub center">Enter the 6-digit code from your authenticator app{user?.email ? <> for <b>{user.email}</b></> : ''}.</p>
+              <p className="lg-sub center">Enter the 6-digit code from your authenticator app{user?.email ? <> for <b>{user.email}</b></> : ''}{recovering ? ', then choose your new password' : ''}.</p>
               <form onSubmit={handle2FA}>
                 <Otp value={code} onChange={v => { setCode(v); setError('') }} />
                 {errBox(error)}
@@ -172,6 +242,65 @@ export default function Login() {
               </form>
               <button type="button" className="lg-link" onClick={switchAccount}>Not you? <b>Sign in with a different account</b></button>
               <div className="lg-secure"><IconShield />Codes refresh every 30 seconds</div>
+            </>
+          )}
+
+          {step === 'forgot' && (
+            <>
+              <div className="lg-badge"><IconKey /></div>
+              <h1 className="lg-h center">Reset your password</h1>
+              <p className="lg-sub center">Enter your work email and we'll send you a link to choose a new password.</p>
+              <form onSubmit={handleForgot}>
+                <label className="lg-lbl" htmlFor="lg-remail">Email address</label>
+                <div className="lg-field">
+                  <IconMail />
+                  <input id="lg-remail" type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@cltd.co.uk" autoComplete="username" required autoFocus />
+                </div>
+                {errBox(error)}
+                <button type="submit" className="lg-btn" disabled={loading || !email.trim()}>
+                  {loading ? 'Sending…' : <>Email me a reset link <IconArrow /></>}
+                </button>
+              </form>
+              <button type="button" className="lg-link" onClick={() => { setError(''); setStep('login') }}>Remembered it? <b>Back to sign in</b></button>
+            </>
+          )}
+
+          {step === 'forgot_sent' && (
+            <>
+              <div className="lg-badge"><IconMail /></div>
+              <h1 className="lg-h center">Check your email</h1>
+              <p className="lg-sub center">If <b>{email.trim()}</b> has a BuildCore account, a reset link is on its way from noreply@cltd.co.uk. It works once and expires in an hour — check your junk folder if it hasn't arrived in a few minutes.</p>
+              <button type="button" className="lg-btn" onClick={() => setStep('login')}>Back to sign in <IconArrow /></button>
+              <button type="button" className="lg-link" onClick={() => setStep('forgot')}>Didn't get it? <b>Send another</b></button>
+            </>
+          )}
+
+          {step === 'reset' && (
+            <>
+              <div className="lg-badge"><IconKey /></div>
+              <h1 className="lg-h center">Choose a new password</h1>
+              <p className="lg-sub center">{user?.email ? <>For <b>{user.email}</b>. </> : ''}You'll use it next time you sign in.</p>
+              <form onSubmit={handleReset}>
+                <label className="lg-lbl">New password</label>
+                <Secret value={newPass} onChange={e => setNewPass(e.target.value)} placeholder="At least 8 characters" autoComplete="new-password" autoFocus />
+                <label className="lg-lbl">Confirm password</label>
+                <Secret value={confirmPass} onChange={e => setConfirmPass(e.target.value)} placeholder="Repeat new password" autoComplete="new-password" />
+                {newPass && (
+                  <div className="lg-rules">
+                    {[
+                      { label: '8+ characters', ok: newPass.length >= 8 },
+                      { label: 'Uppercase', ok: /[A-Z]/.test(newPass) },
+                      { label: 'Number', ok: /[0-9]/.test(newPass) },
+                      { label: 'Matches', ok: newPass === confirmPass && confirmPass.length > 0 },
+                    ].map(r => <span key={r.label} className={r.ok ? 'ok' : ''}>{r.ok ? '✓' : '○'} {r.label}</span>)}
+                  </div>
+                )}
+                {errBox(passError)}
+                <button type="submit" className="lg-btn" disabled={passLoading || newPass.length < 8 || newPass !== confirmPass}>
+                  {passLoading ? 'Saving…' : <>Save new password <IconArrow /></>}
+                </button>
+              </form>
+              <button type="button" className="lg-link" onClick={cancelReset}>Cancel</button>
             </>
           )}
 
