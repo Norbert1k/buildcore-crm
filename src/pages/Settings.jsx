@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { supabase, resetRedirect } from '../lib/supabase'
+import { supabase, requestEmailLink } from '../lib/supabase'
 import { ROLES, ROLE_PERMISSIONS, sortBy } from '../lib/utils'
 import { Avatar, Pill, Spinner, Modal, Field, IconPlus, IconEdit, PasswordInput } from '../components/ui'
 import { useAuth } from '../lib/auth'
@@ -976,9 +976,9 @@ export function ChangePasswordModal({ onClose }) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user?.email) return
     setSaving(true)
-    const { error: e } = await supabase.auth.resetPasswordForEmail(user.email, { redirectTo: resetRedirect() })
+    const { error: e } = await requestEmailLink('reset', user.email)
     setSaving(false)
-    if (e) { setError(/rate|security purposes|too many/i.test(e.message) ? 'Too many reset emails requested — wait a few minutes and try again.' : e.message); return }
+    if (e) { setError(e); return }
     setLinkSent(user.email)
   }
 

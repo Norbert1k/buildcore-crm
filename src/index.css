@@ -1324,6 +1324,10 @@ html { transition: background-color 0.2s, color 0.2s; }
 .lg-btn:active:not(:disabled) { transform: translateY(1px); }
 .lg-btn:disabled { opacity: .6; cursor: default; }
 .lg-btn svg { width: 18px; height: 18px; }
+.lg-btn-alt { background: #fff; color: var(--lg-d); border: 1.5px solid var(--lg); box-shadow: none; margin-top: 0; }
+.lg-btn-alt:hover:not(:disabled) { background: var(--lg-glow); color: var(--lg-d); }
+.lg-or { display: flex; align-items: center; gap: 12px; margin: 16px 0 12px; font-size: 13px; color: #858D86; }
+.lg-or::before, .lg-or::after { content: ''; flex: 1; height: 1px; background: #E3E6E1; }
 .lg-secure { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 13.5px; color: #858D86; margin-top: 18px; }
 .lg-secure svg { width: 15px; height: 15px; }
 .lg-err { background: #FCEBEB; color: #A32D2D; border: 1px solid #F7C1C1; border-radius: 10px; padding: 9px 12px; font-size: 14.5px; margin: 2px 0 12px; }

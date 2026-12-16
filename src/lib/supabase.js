@@ -20,3 +20,22 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey)
 
 // Where reset emails send people back to (the CRM's own login page)
 export const resetRedirect = () => `${window.location.origin}/login?reset=1`
+
+// A sign-in / reset link from our own email (crm-email-link): ?signin=… or ?reset_token=…
+const q = new URLSearchParams(landing ? landing.search : '')
+export const emailLink = q.get('signin') ? { kind: 'signin', token: q.get('signin'), email: q.get('e') || '' }
+  : q.get('reset_token') ? { kind: 'reset', token: q.get('reset_token'), email: q.get('e') || '' } : null
+
+// Ask for a sign-in or reset email. Falls back to Supabase's own reset email if ours can't be reached.
+export async function requestEmailLink(kind, email) {
+  const { data, error } = await supabase.functions.invoke('crm-email-link', { body: { kind, email } })
+  if (!error) return { error: null }
+  let msg = ''
+  try { msg = (await error.context?.json?.())?.error || '' } catch { /* not JSON */ }
+  if (error.context?.status === 429 || error.context?.status === 400) return { error: msg || 'Please try again in a minute.' }
+  if (kind === 'reset') {
+    const { error: e2 } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: resetRedirect() })
+    return { error: e2 ? (/rate|security purposes|too many/i.test(e2.message) ? 'Too many emails requested — wait a few minutes and try again.' : e2.message) : null }
+  }
+  return { error: msg || "Couldn't send the email — try again, or sign in with your password." }
+}

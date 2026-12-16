@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useAuth } from '../lib/auth'
 import { useNavigate, useLocation } from 'react-router-dom'
-import { supabase, recoveryLanding, recoveryLinkError, resetRedirect, recovery } from '../lib/supabase'
+import { supabase, recoveryLanding, recoveryLinkError, recovery, emailLink, requestEmailLink } from '../lib/supabase'
 import logoWhite from '../assets/brand/logo_white.png'
 import markWhite from '../assets/brand/mark_white.png'
 
@@ -14,7 +14,7 @@ export default function Login() {
   const [code, setCode] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const [step, setStep] = useState('login')
+  const [step, setStep] = useState(emailLink ? 'link_open' : 'login')
   const [factorId, setFactorId] = useState('')
   const [newPass, setNewPass] = useState('')
   const [confirmPass, setConfirmPass] = useState('')
@@ -68,11 +68,59 @@ export default function Login() {
   async function handleForgot(e) {
     e.preventDefault()
     setError(''); setLoading(true)
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: resetRedirect() })
+    // Same message whether or not the address has an account — only limits are shown
+    const { error } = await requestEmailLink('reset', email.trim())
     setLoading(false)
-    // Same message whether or not the address has an account — only rate limits are shown
-    if (error && /rate|security purposes|too many/i.test(error.message)) { setError('Too many reset emails requested — please wait a few minutes and try again.'); return }
+    if (error) { setError(error); return }
     setStep('forgot_sent')
+  }
+
+  async function handleLinkRequest(e) {
+    e.preventDefault()
+    setError(''); setLoading(true)
+    const { error } = await requestEmailLink('signin', email.trim())
+    setLoading(false)
+    if (error) { setError(error); return }
+    setStep('link_sent')
+  }
+
+  // Opened the button in our email: sign in only when they press Continue
+  // (email scanners open links too — they mustn't use up the one-time link)
+  async function openEmailLink() {
+    setError(''); setLoading(true)
+    const { error } = await supabase.auth.verifyOtp({ token_hash: emailLink.token, type: emailLink.kind === 'reset' ? 'recovery' : 'magiclink' })
+    window.history.replaceState(null, '', '/login')
+    if (error) {
+      setLoading(false)
+      setEmail(emailLink.email || '')
+      setError(emailLink.kind === 'reset' ? 'This reset link has expired or has already been used. Request a new one below.' : 'This sign-in link has expired or has already been used. Request a new one below.')
+      setStep(emailLink.kind === 'reset' ? 'forgot' : 'link')
+      return
+    }
+    setLoading(false)
+    if (emailLink.kind === 'reset') { recovery.pending = true; setRecovering(true); setStep('login'); return }
+    await afterSignIn()
+  }
+
+  // After a password or email-link sign-in: authenticator code, forced password change, then in
+  async function afterSignIn() {
+    try {
+      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+      if (aal?.nextLevel === 'aal2' && aal?.nextLevel !== aal?.currentLevel) {
+        const { data: fd } = await supabase.auth.mfa.listFactors()
+        const totp = fd?.totp?.find(f => f.status === 'verified')
+        if (totp) { setFactorId(totp.id); setStep('2fa'); return }
+      }
+    } catch (e) { /* no MFA enrolled */ }
+    markMfaVerified()
+    try {
+      const { data: { user: u } } = await supabase.auth.getUser()
+      if (u) {
+        const { data: profileData } = await supabase.from('profiles').select('must_change_password').eq('id', u.id).single()
+        if (profileData?.must_change_password) { setStep('change_password'); return }
+      }
+    } catch (e) { /* ignore */ }
+    navigate('/')
   }
 
   async function handleReset(e) {
@@ -112,29 +160,7 @@ export default function Login() {
     const { error } = await signIn(email, password)
     setLoading(false)
     if (error) { setError(error.message); return }
-
-    // Check 2FA
-    try {
-      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
-      if (aal?.nextLevel === 'aal2' && aal?.nextLevel !== aal?.currentLevel) {
-        const { data: fd } = await supabase.auth.mfa.listFactors()
-        const totp = fd?.totp?.find(f => f.status === 'verified')
-        if (totp) { setFactorId(totp.id); setStep('2fa'); return }
-      }
-    } catch (e) { /* no MFA enrolled */ }
-
-    // No MFA — mark verified and check password change
-    markMfaVerified()
-
-    try {
-      const { data: { user: u } } = await supabase.auth.getUser()
-      if (u) {
-        const { data: profileData } = await supabase.from('profiles').select('must_change_password').eq('id', u.id).single()
-        if (profileData?.must_change_password) { setStep('change_password'); return }
-      }
-    } catch (e) { /* ignore */ }
-
-    navigate('/')
+    await afterSignIn()
   }
 
   async function handle2FA(e) {
@@ -223,6 +249,8 @@ export default function Login() {
                   {loading ? 'Signing in…' : <>Sign in <IconArrow /></>}
                 </button>
               </form>
+              <div className="lg-or"><span>or</span></div>
+              <button type="button" className="lg-btn lg-btn-alt" onClick={() => { setError(''); setStep('link') }}><IconMail /> Email me a sign-in link</button>
               <button type="button" className="lg-link" onClick={() => { setError(''); setStep('forgot') }}>Forgot your password? <b>Reset it</b></button>
               <div className="lg-secure"><IconShield />Secure sign-in · two-factor protected</div>
             </>
@@ -242,6 +270,49 @@ export default function Login() {
               </form>
               <button type="button" className="lg-link" onClick={switchAccount}>Not you? <b>Sign in with a different account</b></button>
               <div className="lg-secure"><IconShield />Codes refresh every 30 seconds</div>
+            </>
+          )}
+
+          {step === 'link' && (
+            <>
+              <div className="lg-badge"><IconMail /></div>
+              <h1 className="lg-h center">Sign in with an email link</h1>
+              <p className="lg-sub center">Enter your work email and we'll send you a button to sign in — no password needed.</p>
+              <form onSubmit={handleLinkRequest}>
+                <label className="lg-lbl" htmlFor="lg-lemail">Email address</label>
+                <div className="lg-field">
+                  <IconMail />
+                  <input id="lg-lemail" type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@cltd.co.uk" autoComplete="username" required autoFocus />
+                </div>
+                {errBox(error)}
+                <button type="submit" className="lg-btn" disabled={loading || !email.trim()}>
+                  {loading ? 'Sending…' : <>Email me a sign-in link <IconArrow /></>}
+                </button>
+              </form>
+              <button type="button" className="lg-link" onClick={() => { setError(''); setStep('login') }}>Prefer your password? <b>Back to sign in</b></button>
+            </>
+          )}
+
+          {step === 'link_sent' && (
+            <>
+              <div className="lg-badge"><IconMail /></div>
+              <h1 className="lg-h center">Check your email</h1>
+              <p className="lg-sub center">If <b>{email.trim()}</b> has a BuildCore account, a sign-in link is on its way from noreply@cltd.co.uk. Open it on this device or any other — it works once and expires in an hour.</p>
+              <button type="button" className="lg-btn" onClick={() => setStep('login')}>Back to sign in <IconArrow /></button>
+              <button type="button" className="lg-link" onClick={() => setStep('link')}>Didn't get it? <b>Send another</b></button>
+            </>
+          )}
+
+          {step === 'link_open' && emailLink && (
+            <>
+              <div className="lg-badge">{emailLink.kind === 'reset' ? <IconKey /> : <IconShield />}</div>
+              <h1 className="lg-h center">{emailLink.kind === 'reset' ? 'Reset your password' : 'Sign in to BuildCore'}</h1>
+              <p className="lg-sub center">{emailLink.email ? <>For <b>{emailLink.email}</b>. </> : ''}{emailLink.kind === 'reset' ? 'Continue to choose a new password.' : 'Press continue to sign in.'}</p>
+              {errBox(error)}
+              <button type="button" className="lg-btn" onClick={openEmailLink} disabled={loading} autoFocus>
+                {loading ? 'One moment…' : <>Continue <IconArrow /></>}
+              </button>
+              <button type="button" className="lg-link" onClick={() => { window.history.replaceState(null, '', '/login'); setStep('login') }}>Not you? <b>Back to sign in</b></button>
             </>
           )}
 
