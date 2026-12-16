@@ -134,8 +134,39 @@ export const IconEyeOff = ({ size }) => (
   </svg>
 )
 
+// ── Secret Input — someone else's password (a supplier portal, a new user's temporary password)
+// A plain text box shown as dots, not type="password": browsers treat any password box as the
+// CRM's own login — they fill it with the user's CRM password and offer to save over it.
+// Usernames next to it should use <input {...NOT_A_LOGIN} />.
+export const NOT_A_LOGIN = { autoComplete: 'off', spellCheck: false, autoCapitalize: 'off', autoCorrect: 'off',
+  'data-lpignore': 'true', 'data-1p-ignore': 'true', 'data-bwignore': 'true', 'data-form-type': 'other' }
+export function SecretInput({ value, onChange, placeholder, autoFocus, name = 'secret_value', id, disabled, style }) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <div style={{ position: 'relative', ...style }}>
+      <input
+        type="text"
+        {...NOT_A_LOGIN}
+        value={value || ''}
+        onChange={onChange}
+        placeholder={placeholder}
+        autoFocus={autoFocus}
+        name={name}
+        id={id}
+        disabled={disabled}
+        style={{ width: '100%', paddingRight: 56, WebkitTextSecurity: visible || !value ? 'none' : 'disc', textSecurity: visible || !value ? 'none' : 'disc' }}
+      />
+      <button type="button" onClick={() => setVisible(v => !v)} tabIndex={-1}
+        aria-label={visible ? 'Hide' : 'Show'}
+        style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', fontSize: 12, color: 'var(--text3)', cursor: 'pointer', fontFamily: 'inherit' }}>
+        {visible ? 'Hide' : 'Show'}
+      </button>
+    </div>
+  )
+}
+
 // ── Password Input — text field with eye toggle ──────────────
-export function PasswordInput({ value, onChange, placeholder, autoFocus, name, id, disabled, style }) {
+export function PasswordInput({ value, onChange, placeholder, autoFocus, name, id, disabled, style, autoComplete }) {
   const [visible, setVisible] = useState(false)
   return (
     <div style={{ position: 'relative', ...style }}>
@@ -148,6 +179,7 @@ export function PasswordInput({ value, onChange, placeholder, autoFocus, name, i
         name={name}
         id={id}
         disabled={disabled}
+        autoComplete={autoComplete}
         style={{ width: '100%', paddingRight: 38 }}
       />
       <button

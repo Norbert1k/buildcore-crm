@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { formatCurrency, avatarColor, initials, sortBy } from '../lib/utils'
-import { Avatar, Pill, Spinner, EmptyState, IconPlus, IconEdit, IconTrash, Modal, Field, ConfirmDialog } from '../components/ui'
+import { Avatar, Pill, Spinner, EmptyState, IconPlus, IconEdit, IconTrash, Modal, Field, ConfirmDialog, SecretInput, NOT_A_LOGIN } from '../components/ui'
 import { useAuth } from '../lib/auth'
 
 const CATEGORIES = [
@@ -324,7 +324,6 @@ export function SupplierModal({ supplier, onClose, onSaved, prefillName }) {
   })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [showPass, setShowPass] = useState(false)
 
   function set(k, v) { setForm(f => ({ ...f, [k]: v })) }
 
@@ -370,12 +369,10 @@ export function SupplierModal({ supplier, onClose, onSaved, prefillName }) {
 
         <div className="form-section">Portal / Online Login</div>
         <div className="full"><Field label="Portal URL"><input value={form.portal_url} onChange={e => set('portal_url', e.target.value)} placeholder="https://portal.supplier.com" /></Field></div>
-        <Field label="Username / Email"><input value={form.portal_username} onChange={e => set('portal_username', e.target.value)} placeholder="Login username" /></Field>
+        {/* The supplier's own website login — kept away from the browser's saved CRM login */}
+        <Field label="Username / Email"><input type="text" name="supplier_portal_user" {...NOT_A_LOGIN} value={form.portal_username} onChange={e => set('portal_username', e.target.value)} placeholder="Supplier portal username" /></Field>
         <Field label="Password">
-          <div style={{ position: 'relative' }}>
-            <input type={showPass ? 'text' : 'password'} value={form.portal_password} onChange={e => set('portal_password', e.target.value)} placeholder="Portal password" style={{ paddingRight: 60 }} />
-            <button type="button" onClick={() => setShowPass(p => !p)} style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', fontSize: 12, color: 'var(--text3)', cursor: 'pointer', fontFamily: 'inherit' }}>{showPass ? 'Hide' : 'Show'}</button>
-          </div>
+          <SecretInput name="supplier_portal_secret" value={form.portal_password} onChange={e => set('portal_password', e.target.value)} placeholder="Supplier portal password" />
         </Field>
 
         <div className="form-section">Notes</div>

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase, requestEmailLink } from '../lib/supabase'
 import { ROLES, ROLE_PERMISSIONS, sortBy } from '../lib/utils'
-import { Avatar, Pill, Spinner, Modal, Field, IconPlus, IconEdit, PasswordInput } from '../components/ui'
+import { Avatar, Pill, Spinner, Modal, Field, IconPlus, IconEdit, PasswordInput, SecretInput, NOT_A_LOGIN } from '../components/ui'
 import { useAuth } from '../lib/auth'
 
 // Reusable collapsible section.
@@ -711,8 +711,8 @@ export default function Settings() {
             {addError && <div style={{ background: 'var(--red-bg)', border: '1px solid var(--red-border)', borderRadius: 'var(--radius)', padding: '8px 12px', fontSize: 14, color: 'var(--red)' }}>{addError}</div>}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <Field label="Full Name *"><input value={addForm.full_name} onChange={e => setAddForm(f => ({ ...f, full_name: e.target.value }))} placeholder="Jane Smith" autoFocus /></Field>
-              <Field label="Email Address *"><input type="email" value={addForm.email} onChange={e => setAddForm(f => ({ ...f, email: e.target.value }))} placeholder="jane@cltd.co.uk" /></Field>
-              <Field label="Temporary Password *"><PasswordInput value={addForm.password} onChange={e => setAddForm(f => ({ ...f, password: e.target.value }))} placeholder="Min. 6 characters" /></Field>
+              <Field label="Email Address *"><input type="email" name="new_user_email" {...NOT_A_LOGIN} value={addForm.email} onChange={e => setAddForm(f => ({ ...f, email: e.target.value }))} placeholder="jane@cltd.co.uk" /></Field>
+              <Field label="Temporary Password *"><SecretInput name="new_user_temp_secret" value={addForm.password} onChange={e => setAddForm(f => ({ ...f, password: e.target.value }))} placeholder="Min. 6 characters" /></Field>
               <Field label="Division">
                 <select value={addForm.division || division} onChange={e => setAddForm(f => ({ ...f, division: e.target.value }))}>
                   <option value="construction">Construction</option>
@@ -1017,7 +1017,7 @@ export function ChangePasswordModal({ onClose }) {
             </div>
           )}
           <Field label="Current Password">
-            <PasswordInput value={current} onChange={e => setCurrent(e.target.value)} placeholder="Enter your current password" autoFocus />
+            <PasswordInput value={current} onChange={e => setCurrent(e.target.value)} placeholder="Enter your current password" autoFocus autoComplete="current-password" />
           </Field>
           <div style={{ marginTop: -8, fontSize: 13 }}>
             <button type="button" className="btn-link" onClick={sendResetLink} disabled={saving}
@@ -1026,10 +1026,10 @@ export function ChangePasswordModal({ onClose }) {
             </button>
           </div>
           <Field label="New Password">
-            <PasswordInput value={newPass} onChange={e => setNewPass(e.target.value)} placeholder="Min. 8 characters" />
+            <PasswordInput value={newPass} onChange={e => setNewPass(e.target.value)} placeholder="Min. 8 characters" autoComplete="new-password" />
           </Field>
           <Field label="Confirm New Password">
-            <PasswordInput value={confirm} onChange={e => setConfirm(e.target.value)} placeholder="Repeat new password" />
+            <PasswordInput value={confirm} onChange={e => setConfirm(e.target.value)} placeholder="Repeat new password" autoComplete="new-password" />
           </Field>
           {factorId && (
             <Field label="Authenticator Code">
