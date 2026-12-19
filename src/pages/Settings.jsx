@@ -303,8 +303,13 @@ export default function Settings() {
   }
 
   async function createUser() {
-    if (!addForm.email || !addForm.full_name || !addForm.password) { setAddError('All fields are required'); return }
-    if (addForm.password.length < 6) { setAddError('Password must be at least 6 characters'); return }
+    // Default: no password to make up — they get a welcome email with a sign-in link.
+    // "Set a temporary password instead" keeps the old way (they change it on first sign-in).
+    const useTemp = !!addForm.useTemp
+    if (!addForm.email || !addForm.full_name) { setAddError('Name and email are required'); return }
+    if (useTemp && (addForm.password || '').length < 8) { setAddError('Temporary password must be at least 8 characters'); return }
+    const password = useTemp ? addForm.password
+      : Array.from(crypto.getRandomValues(new Uint8Array(24)), b => 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#%&*?'[b % 63]).join('')
     setSaving(true)
     setAddError('')
 
@@ -315,8 +320,8 @@ export default function Settings() {
     const adminSession = sessionData?.session
 
     const { data, error } = await supabase.auth.signUp({
-      email: addForm.email,
-      password: addForm.password,
+      email: addForm.email.trim(),
+      password,
       options: { data: { full_name: addForm.full_name, role: addForm.role } }
     })
 
@@ -332,11 +337,17 @@ export default function Settings() {
     if (error) { setAddError(error.message); setSaving(false); return }
     if (data?.user) {
       const newDivisions = addForm.division === 'both' ? ['construction', 'fitout'] : [addForm.division || division]
-      await supabase.from('profiles').upsert({ id: data.user.id, email: addForm.email, full_name: addForm.full_name, role: addForm.role, divisions: newDivisions, must_change_password: true })
+      await supabase.from('profiles').upsert({ id: data.user.id, email: addForm.email.trim(), full_name: addForm.full_name, role: addForm.role, divisions: newDivisions, must_change_password: useTemp })
     }
+    let sent = null
+    if (!useTemp) sent = await requestEmailLink('welcome', addForm.email.trim())
     setSaving(false)
-    setAddSuccess(`Account created for ${addForm.full_name}. They can log in at crm.cltd.co.uk`)
-    setAddForm({ email: '', full_name: '', password: '', role: 'viewer', division })
+    setAddSuccess(useTemp
+      ? `Account created for ${addForm.full_name}. They sign in at crm.cltd.co.uk with their email and the temporary password, then choose their own.`
+      : sent?.error
+        ? `Account created for ${addForm.full_name}, but the welcome email didn't send (${sent.error}). They can go to crm.cltd.co.uk and press “Email me a sign-in link”.`
+        : `Account created for ${addForm.full_name}. We've emailed ${addForm.email.trim()} a sign-in link — no password needed. If it expires (after an hour), they press “Email me a sign-in link” at crm.cltd.co.uk.`)
+    setAddForm({ email: '', full_name: '', password: '', role: 'viewer', division, useTemp: false })
     loadUsers()
   }
 
@@ -712,7 +723,9 @@ export default function Settings() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <Field label="Full Name *"><input value={addForm.full_name} onChange={e => setAddForm(f => ({ ...f, full_name: e.target.value }))} placeholder="Jane Smith" autoFocus /></Field>
               <Field label="Email Address *"><input type="email" name="new_user_email" {...NOT_A_LOGIN} value={addForm.email} onChange={e => setAddForm(f => ({ ...f, email: e.target.value }))} placeholder="jane@cltd.co.uk" /></Field>
-              <Field label="Temporary Password *"><SecretInput name="new_user_temp_secret" value={addForm.password} onChange={e => setAddForm(f => ({ ...f, password: e.target.value }))} placeholder="Min. 6 characters" /></Field>
+              {addForm.useTemp
+                ? <Field label="Temporary Password"><SecretInput name="new_user_temp_secret" value={addForm.password} onChange={e => setAddForm(f => ({ ...f, password: e.target.value }))} placeholder="Min. 8 characters" /></Field>
+                : <Field label="Sign-in"><div style={{ fontSize: 13, color: 'var(--text2)', lineHeight: 1.5, paddingTop: 6 }}>They'll get a welcome email with a sign-in link — no password needed.</div></Field>}
               <Field label="Division">
                 <select value={addForm.division || division} onChange={e => setAddForm(f => ({ ...f, division: e.target.value }))}>
                   <option value="construction">Construction</option>
@@ -735,7 +748,13 @@ export default function Settings() {
               </div>
             </div>
             <div style={{ fontSize: 13, color: 'var(--text3)', background: 'var(--surface2)', borderRadius: 'var(--radius)', padding: '8px 10px' }}>
-              User logs in at <strong>crm.cltd.co.uk</strong> with their email and this password.
+              {addForm.useTemp
+                ? <>They sign in at <strong>crm.cltd.co.uk</strong> with their email and this password, then choose their own. </>
+                : <>They sign in at <strong>crm.cltd.co.uk</strong> from the welcome email, or any time with “Email me a sign-in link”. </>}
+              <button type="button" onClick={() => setAddForm(f => ({ ...f, useTemp: !f.useTemp, password: '' }))}
+                style={{ background: 'none', border: 0, padding: 0, color: 'var(--accent, var(--green))', cursor: 'pointer', font: 'inherit', textDecoration: 'underline' }}>
+                {addForm.useTemp ? 'Send a sign-in link instead' : 'Set a temporary password instead'}
+              </button>
             </div>
           </div>
         )}
