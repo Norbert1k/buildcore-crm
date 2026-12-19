@@ -64,6 +64,10 @@ const PROJECT_FOLDERS: Record<string, { folder_key: string; subfolder_key: strin
   drawing:               { folder_key: "00-project-information", subfolder_key: "drawings", label: "Documents › 01. Drawings" },
   survey_report:         { folder_key: "00-project-information", subfolder_key: "reports",  label: "Documents › 02. Surveys & Reports" },
   rams:                  { folder_key: "00-project-information", subfolder_key: "hs",       label: "Documents › 06. Health & Safety" },
+  f10_notification:      { folder_key: "00-project-information", subfolder_key: "f10",      label: "Documents › 05. F10" },
+  pre_construction_info: { folder_key: "00-project-information", subfolder_key: "pci",      label: "Documents › 07. PCI — Pre-Construction Information" },
+  construction_phase_plan: { folder_key: "00-project-information", subfolder_key: "cpp",    label: "Documents › 08. CPP — Construction Phase Plan" },
+  cdm_document:          { folder_key: "00-project-information", subfolder_key: "hs",       label: "Documents › 06. Health & Safety" },
   planning:              { folder_key: "00-project-information", subfolder_key: "planning", label: "Documents › 09. Planning" },
   meeting_minutes:       { folder_key: "00-project-information", subfolder_key: "meetings", label: "Documents › 11. Meetings" },
   client_order:          { folder_key: "01-project-order",       subfolder_key: null, label: "01. Project Order" },
@@ -80,7 +84,7 @@ const COMPLIANCE_TYPES = [
 ]
 const INSURANCE_TYPES = ["public_liability", "employers_liability", "professional_indemnity"]
 const DOC_TYPES = [
-  "drawing", "survey_report", "rams", "planning", "meeting_minutes",
+  "drawing", "survey_report", "rams", "f10_notification", "pre_construction_info", "construction_phase_plan", "cdm_document", "planning", "meeting_minutes",
   "our_payment_application", "our_progress_report", "client_payment_notice", "variation", "programme",
   "subcontractor_quote", "supplier_quote", "insurance", "certificate", "accreditation",
   "client_order", "subcontractor_application", "supplier_order",
@@ -394,6 +398,10 @@ Document types:
 - drawing: architectural/structural/MEP drawings, GA plans, sections, details, drawing registers
 - survey_report: surveys, site investigations, structural/fire/acoustic reports, calcs
 - rams: RAMS, method statements, risk assessments (for a job)
+- f10_notification: the HSE F10 "notification of construction project" for a job (first or updated)
+- pre_construction_info: a job's Pre-Construction Information (PCI) pack from the client / principal designer
+- construction_phase_plan: a job's Construction Phase Plan (CPP)
+- cdm_document: other CDM / health & safety paperwork for a job — CDM duty-holder appointments (principal designer / principal contractor), site fire & emergency plan, site induction pack, H&S inspection or audit report for the site
 - planning: planning decisions, conditions, discharge documents
 - meeting_minutes: minutes, site meeting notes
 - our_payment_application: CCG's own payment application/valuation to the client (PA01, PA02…)
@@ -404,7 +412,7 @@ Document types:
 - subcontractor_quote: a price/quotation/tender from a subcontractor (labour, or supply & fit)
 - supplier_quote: a price for materials/plant from a supplier
 - insurance: insurance certificate/schedule (public liability, employer's liability, professional indemnity)
-- certificate: trade or test certificates, CSCS, Gas Safe, NICEIC, waste carrier licence
+- certificate: trade or test certificates, CSCS, Gas Safe, NICEIC, waste carrier licence (an HSE F10 notification is f10_notification, not a certificate)
 - accreditation: CHAS, Constructionline, ISO certificates
 - client_order: the client's order, contract, appointment, letter of intent or instruction to proceed for the job
 - subcontractor_application: a subcontractor's payment application / valuation / interim application TO CCG (what they claim from us)
