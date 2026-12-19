@@ -2,7 +2,7 @@
 //
 // CRM sign-in and password-reset emails, sent from noreply@cltd.co.uk via Resend.
 // Called from the CRM sign-in page (no session needed):
-//   POST { kind: "signin" | "reset", email }
+//   POST { kind: "signin" | "reset" | "welcome", email }   (welcome = new account: a sign-in link with a welcome note)
 // Only CRM staff (a profiles row) get an email; the reply is the same either way,
 // so the page never reveals whether an address has an account.
 //
@@ -28,11 +28,12 @@ const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY")
 const esc = (s: string) => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!))
 
 function emailHtml(kind: string, name: string, url: string) {
-  const signin = kind === "signin"
-  const title = signin ? "Sign in to BuildCore" : "Reset your BuildCore password"
-  const line = signin
-    ? "Press the button to sign in to the City Construction CRM. You won't need your password."
-    : "Press the button to choose a new password for the City Construction CRM."
+  const signin = kind !== "reset"
+  const title = kind === "welcome" ? "Welcome to BuildCore" : signin ? "Sign in to BuildCore" : "Reset your BuildCore password"
+  const line = kind === "welcome"
+    ? "you've been added to the City Construction CRM. Press the button to sign in — no password needed. Next time, use “Email me a sign-in link” at crm.cltd.co.uk."
+    : signin ? "press the button to sign in to the City Construction CRM. You won't need your password."
+    : "press the button to choose a new password for the City Construction CRM."
   const btn = signin ? "Sign in to BuildCore" : "Choose a new password"
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${title}</title></head>
 <body style="margin:0;padding:0;background:#f5f4f0;font-family:Calibri,'Segoe UI',Arial,sans-serif;color:#19201a;">
@@ -56,7 +57,7 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "POST only" }, 405)
   let body: any = {}
   try { body = await req.json() } catch { /* empty */ }
-  const kind = body.kind === "reset" ? "reset" : body.kind === "signin" ? "signin" : ""
+  const kind = ["reset", "signin", "welcome"].includes(body.kind) ? body.kind : ""
   const email = String(body.email || "").trim().toLowerCase()
   if (!kind) return json({ error: "Unknown request" }, 400)
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return json({ error: "Enter a valid email address" }, 400)
@@ -76,10 +77,10 @@ Deno.serve(async (req) => {
   const { data: prof } = await sb.from("profiles").select("id, full_name, email").ilike("email", email.replace(/[\\%_]/g, "\\$&")).limit(1).maybeSingle()
   if (!prof) return json({ ok: true })
 
-  const { data: link, error: linkErr } = await sb.auth.admin.generateLink({ type: kind === "signin" ? "magiclink" : "recovery", email })
+  const { data: link, error: linkErr } = await sb.auth.admin.generateLink({ type: kind === "reset" ? "recovery" : "magiclink", email })
   const token = link?.properties?.hashed_token
   if (linkErr || !token) { console.error("[crm-email-link] link", linkErr?.message); return json({ error: "Couldn't create the link — try again" }, 500) }
-  const url = `${CRM_URL}/login?${kind === "signin" ? "signin" : "reset_token"}=${encodeURIComponent(token)}&e=${encodeURIComponent(email)}`
+  const url = `${CRM_URL}/login?${kind === "reset" ? "reset_token" : "signin"}=${encodeURIComponent(token)}&e=${encodeURIComponent(email)}`
   const name = String(prof.full_name || email.split("@")[0]).split(" ")[0]
 
   const r = await fetch("https://api.resend.com/emails", {
@@ -87,7 +88,7 @@ Deno.serve(async (req) => {
     headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       from: "City Construction <noreply@cltd.co.uk>", to: [email],
-      subject: kind === "signin" ? "Your BuildCore sign-in link" : "Reset your BuildCore password",
+      subject: kind === "welcome" ? "You've been added to BuildCore" : kind === "signin" ? "Your BuildCore sign-in link" : "Reset your BuildCore password",
       html: emailHtml(kind, name, url),
     }),
   })
