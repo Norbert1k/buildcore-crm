@@ -1905,3 +1905,36 @@ tfoot .proj-total td { font-weight: 700; background: var(--surface2); border-bot
 .fr-p { color: var(--text2); font-size: 13px; margin-top: 3px; overflow-wrap: anywhere; }
 .fr-w { color: var(--text3); font-size: 12.5px; margin-top: 3px; }
 .fr-none { padding: 12px 0; color: var(--text3); font-size: 14px; }
+
+/* ── Payments ── */
+.pay { max-width: 980px; }
+.pay-sub { margin: 4px 0 0; color: var(--text2); font-size: 14px; }
+.pay-tabs { display: flex; gap: 6px; margin: 14px 0 10px; border-bottom: 1px solid var(--border); }
+.pay-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 12px; min-height: 44px; font: inherit; font-weight: 600; color: var(--text2); cursor: pointer; }
+.pay-tabs button.on { color: var(--text); border-bottom-color: var(--green); }
+.pay-n { margin-left: 7px; background: var(--green); color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 12px; }
+.pay-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.pay-bar select { flex: 0 1 200px; width: auto; min-width: 0; }
+.pay-tot { margin-left: auto; font-size: 13.5px; color: var(--text2); font-variant-numeric: tabular-nums; }
+.pay-none { padding: 24px; color: var(--text3); }
+.pay-row { margin-bottom: 10px; padding: 0; }
+.pay-top { width: 100%; display: flex; justify-content: space-between; gap: 14px; padding: 14px 16px 6px; background: none; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.pay-who { min-width: 0; } .pay-who b { display: block; font-size: 15px; overflow-wrap: anywhere; } .pay-who small { color: var(--text3); font-size: 13px; overflow-wrap: anywhere; }
+.pay-amt { text-align: right; flex: none; } .pay-amt b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+.pay-dates { padding: 0 16px 12px; min-height: 12px; }
+.pay-due { font-size: 13px; color: var(--text2); } .pay-due.soon { color: var(--amber); font-weight: 600; } .pay-due.late { color: var(--red); font-weight: 600; }
+.pay-body { border-top: 1px solid var(--border); padding: 14px 16px 16px; }
+.pay-body dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px 16px; margin: 0; }
+.pay-body dt { font-size: 12.5px; color: var(--text3); } .pay-body dd { margin: 2px 0 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+.pay-note { margin: 12px 0 0; font-size: 14px; } .pay-basis { margin: 12px 0 0; font-size: 13px; color: var(--text3); }
+.pay-link { background: none; border: 0; padding: 0; font: inherit; color: var(--blue); text-decoration: underline; cursor: pointer; }
+.pay-links a { text-decoration: none; }
+.pay-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.pay-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 14px; }
+.pay-form label { flex: 1 1 180px; font-size: 13px; color: var(--text2); } .pay-form label.wide { flex-basis: 100%; } .pay-form input { display: block; width: 100%; margin-top: 4px; }
+.pay-hint { flex-basis: 100%; margin: 8px 0 0; font-size: 13px; color: var(--text2); }
+.pay-form .pay-hint { margin: 0; }
+.pay-err { margin: 12px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--red-bg, #fdecec); color: var(--red); font-size: 14px; }
+.pay-log { list-style: none; margin: 16px 0 0; padding: 12px 0 0; border-top: 1px solid var(--border); font-size: 13px; }
+.pay-log li { padding: 3px 0; } .pay-log span { color: var(--text3); }
+@media (max-width: 600px) { .pay-form .btn { flex: 1 1 100%; min-height: 44px; justify-content: center; } .pay-tot { margin-left: 0; flex-basis: 100%; } }

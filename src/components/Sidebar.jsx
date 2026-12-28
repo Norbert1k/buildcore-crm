@@ -51,6 +51,18 @@ export default function Sidebar({ expCounts = {}, reminderCount = 0, open, onClo
     return () => { stop = true; clearInterval(t) }
   }, [role])
 
+  // Payments: applications to check or approve, and client notices to invoice
+  const [payCount, setPayCount] = useState(0)
+  useEffect(() => {
+    if (!perms.nav.includes('payments')) return
+    let stop = false
+    const load = () => supabase.from('payments').select('id', { count: 'exact', head: true }).in('status', ['new', 'checked'])
+      .then(({ count, error }) => { if (!stop && !error) setPayCount(count || 0) })
+    load()
+    const t = setInterval(load, 60000)
+    return () => { stop = true; clearInterval(t) }
+  }, [role])
+
   function handleNav() {
     if (window.innerWidth < 768) onClose()
   }
@@ -69,6 +81,8 @@ export default function Sidebar({ expCounts = {}, reminderCount = 0, open, onClo
 
   const iconInbox = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
 
+  const iconPayments = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/><line x1="6" y1="15" x2="10" y2="15"/></svg>
+
   const navGroups = [
     { label: null, items: [
       { to: '/', key: 'dashboard', label: 'Home', icon: <IconDashboard />, end: true },
@@ -78,6 +92,7 @@ export default function Sidebar({ expCounts = {}, reminderCount = 0, open, onClo
       { to: '/projects/tracker',  key: 'tracker',  label: 'Project Tracker', icon: iconTracker },
       { to: '/projects/calendar', key: 'calendar', label: 'Calendar',        icon: iconCalendar },
       { to: '/quotes',            key: 'quotes',   label: 'Quotes',          icon: iconQuotes, reminderDot: reminderCount > 0 },
+      { to: '/payments',          key: 'payments', label: 'Payments',        icon: iconPayments, todo: payCount },
     ]},
     { label: 'People', items: [
       { to: '/clients',                    key: 'clients',        label: 'Clients',          icon: <IconClients /> },

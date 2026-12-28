@@ -83,12 +83,12 @@ export const ROLES = {
 // Site managers: only their own projects and the subcontractors on them —
 // no calendar, quotes, design team, suppliers, Employers Agents or clients.
 export const ROLE_PERMISSIONS = {
-  admin:               { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','company','settings'], financials: true, performance: true },
-  project_manager:     { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','company','settings'], financials: true, performance: true },
-  operations_manager:  { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','company','settings'], financials: true, performance: true },
-  project_director:    { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','company','settings'], financials: true, performance: true },
-  director_viewer:     { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','company','settings'], financials: true, performance: true },
-  accountant:          { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','company','settings'], financials: true, performance: true },
+  admin:               { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','payments','company','settings'], financials: true, performance: true },
+  project_manager:     { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','payments','company','settings'], financials: true, performance: true },
+  operations_manager:  { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','payments','company','settings'], financials: true, performance: true },
+  project_director:    { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','payments','company','settings'], financials: true, performance: true },
+  director_viewer:     { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','payments','company','settings'], financials: true, performance: true },
+  accountant:          { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','suppliers','quotes','payments','company','settings'], financials: true, performance: true },
   site_manager:        { nav: ['dashboard','subcontractors','projects','company','settings'], financials: false, performance: true },
   document_controller: { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','calendar','clients','quotes','company'], financials: false, performance: false },
   viewer:              { nav: ['dashboard','subcontractors','ea','design_team','documents','projects','tracker','calendar','clients','quotes','company'], financials: false, performance: false },
