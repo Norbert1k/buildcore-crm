@@ -594,7 +594,7 @@ Reply JSON only: {"use": existing folder key or null, "new_name": name for a new
   const resp = await r.json()
   tally(resp.usage)
   const out = JSON.parse((resp.content || []).map((c: any) => c.text || "").join("").match(/\{[\s\S]*\}/)?.[0] || "{}")
-  const isOld = (lbl: string) => /(^|[\s.\-–])(old|archive|archived|superseded)\b/i.test(lbl)
+  const isOld = (lbl: string) => /(^|[\s.\-–])(old|archive|archived|super[sc]eded)\b/i.test(lbl)
   const chosen = tree.find(t => t.key === out.use)
   if (chosen && !isOld(chosen.path)) {
     return { subfolder_key: chosen.key, path: chosen.path, confidence: num(out.confidence) ?? 0.8, reason: out.reason || "" }
@@ -1099,7 +1099,7 @@ function dIdent(name: string, number: unknown, revision: unknown): DIdent {
   return { keys: [...keys], rev: r && f.rev && r !== f.rev ? null : (r || f.rev), suit: dSuit(revision) ?? dSuit(name) }
 }
 type DRow = { id: string; file_id: string; name: string; folder: string | null; number: string | null; revision: string | null; file_size: number | null; is_current: boolean; i: DIdent }
-type DIndex = { rows: DRow[]; best: Map<string, DRow | null> }
+type DIndex = { rows: DRow[]; best: Map<string, DRow | null>; held?: Set<string> }
 function dIndex(raw: any[]): DIndex {
   const rows: DRow[] = raw.map(r => ({ ...r, i: dIdent(r.name, r.number, r.revision) }))
   const m = new Map<string, DRow[]>()
@@ -1146,6 +1146,10 @@ async function designIndex(projectId: string): Promise<DIndex | null> {
   try {
     const rows = await allRows(() => sb.from("design_register").select("id, file_id, name, folder, number, revision, file_size, is_current").eq("project_id", projectId).order("id"))
     ix = rows.length ? dIndex(rows) : null
+    if (ix) {
+      const mine = await allRows(() => sb.from("project_doc_files").select("id, file_name, file_size, meta").eq("project_id", projectId).eq("folder_key", "00-project-information").order("id"))
+      ix.held = new Set(mine.map((f: any) => dJudge(ix!, { name: f.file_name, size: f.file_size, number: f.meta?.drawing?.number, revision: f.meta?.drawing?.revision })).filter(v => v.is === "same" || v.is === "newer").map(v => v.hit!.file_id))
+    }
   } catch { ix = null }
   dMemo.set(projectId, { at: Date.now(), ix })
   return ix
@@ -1160,6 +1164,40 @@ async function designRegister(p: any): Promise<any | null> {
   if (d.status === "not_linked") return null
   if (d.status !== "ok") throw new Error(`Design portal: ${d.message || d.status || r.status}`)
   return d
+}
+// The current revision, copied from the portal under the portal's own name, into the folder its
+// older copy came from (or, when that was another stage's folder, the right existing one).
+// Hidden from the client until someone shows it, like everything the agent files.
+const stageOf = (s: string) => s.match(/stage\s*(\d)/i)?.[1] || null
+async function bringCurrent(p: any, cur: DRow, from: string, fromPath: string[]) {
+  if (Number(cur.file_size) > 30_000_000) return { ok: false, why: "too big to copy" }
+  let sub = from
+  const want = stageOf(cur.folder || ""), have = stageOf(fromPath.join(" "))
+  const drawing = { number: cur.number, revision: cur.revision }
+  if (want && have && want !== have) {
+    const place = await choosePlace(p.id, "drawings", { file_name: cur.name, source_path: cur.folder }, { doc_type: "drawing", summary: `${cur.name} — in the Design portal under ${cur.folder}`, drawing: { ...drawing, stage: want } }, { noNew: true })
+    if (!place.subfolder_key || place.subfolder_key === "drawings" || place.confidence < 0.85 || OLD_FOLDER.test(place.path || "") || (stageOf(place.path || "") && stageOf(place.path || "") !== want)) return { ok: false, why: `no Stage ${want} folder for it here` }
+    sub = place.subfolder_key
+  }
+  const { data: there } = await sb.from("project_doc_files").select("id").eq("project_id", p.id).eq("subfolder_key", sub).eq("file_name", cur.name).limit(1)
+  if (there?.length) return { ok: false, why: "already there" }
+  const secret = Deno.env.get("DESIGN_DRAWINGS_SECRET")!, hand = Deno.env.get("DESIGN_HANDOFF_URL") || ""
+  const url = Deno.env.get("DESIGN_DRAWINGS_URL") || hand.replace(/crm-handoff\/?$/, "crm-drawings")
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "x-handoff-secret": secret }, body: JSON.stringify({ action: "file_url", code: String(p.design_code || p.project_ref).trim(), file_id: cur.file_id }), signal: AbortSignal.timeout(20_000) })
+  const link = await r.json().catch(() => ({}))
+  if (link.status !== "ok" || !link.url) return { ok: false, why: "the portal didn't give the file" }
+  const f = await fetch(link.url, { signal: AbortSignal.timeout(60_000) })
+  if (!f.ok) return { ok: false, why: `download ${f.status}` }
+  const bytes = new Uint8Array(await f.arrayBuffer())
+  // The whole file, or nothing
+  if (!bytes.length || (Number(cur.file_size) > 0 && bytes.length !== Number(cur.file_size))) return { ok: false, why: "the download was incomplete" }
+  const path = `projects/${p.id}/00-project-information/${sub}/${Date.now()}-${safeName(cur.name)}`
+  const { error: up } = await sb.storage.from(BUCKET).upload(path, bytes, { contentType: f.headers.get("content-type") || undefined, upsert: false })
+  if (up) return { ok: false, why: up.message }
+  const { error } = await sb.from("project_doc_files").insert({ project_id: p.id, folder_key: "00-project-information", subfolder_key: sub, file_name: cur.name, file_size: bytes.length, storage_path: path, client_visible: false,
+    meta: { drawing, doc_type: "drawing", design: { file_id: cur.file_id, version_id: cur.id, folder: cur.folder, copied_at: new Date().toISOString() } } })
+  if (error) return { ok: false, why: error.message }
+  return { ok: true, sub }
 }
 async function designCheck(only: string | null, dry: boolean) {
   const started = Date.now()
@@ -1183,18 +1221,28 @@ async function designCheck(only: string | null, dry: boolean) {
     const byKey = new Map(folders.map((f: any) => [f.folder_key, f]))
     const pathOf = (k: string | null) => { const l: string[] = []; for (let f: any = byKey.get(k || ""), n = 0; f && n < 12; f = byKey.get(f.parent_key), n++) { l.unshift(f.label); if (f.parent_key === "drawings") return l } return k === "drawings" ? [] : null }
     const files = await allRows(() => sb.from("project_doc_files").select("id, file_name, file_size, subfolder_key, meta").eq("project_id", p.id).eq("folder_key", "00-project-information").not("subfolder_key", "is", null).order("id"))
-    const old: any[] = [], newer: any[] = []; let same = 0, unsure = 0, absent = 0, kept = 0
+    const old: any[] = [], newer: any[] = [], held = new Set<string>(), owed = new Map<string, { cur: DRow; from: string; path: string[]; rev: string | null }>(); let same = 0, unsure = 0, absent = 0, kept = 0
+    // One copy per drawing, beside its latest older revision
+    const owe = (cur: DRow, from: string, path: string[], rev: string | null) => { const h = owed.get(cur.file_id); if (!h || dCmp(rev, h.rev) === 1) owed.set(cur.file_id, { cur, from, path, rev }) }
     for (const f of files as any[]) {
       const path = pathOf(f.subfolder_key)
-      if (!path || path.some(l => OLD_FOLDER.test(l))) continue
+      if (!path) continue
+      if (path.some(l => OLD_FOLDER.test(l))) {
+        // Moved here by this check earlier: its current revision should be in the folder it came from
+        const s = f.meta?.superseded, name = String(s?.by || "").match(/^Design portal: (.+)$/)?.[1], cur = name && ix.rows.find(r => r.is_current && r.name === name)
+        if (cur && s.from && byKey.has(s.from)) owe(cur, s.from, pathOf(s.from) || [], dIdent(f.file_name, f.meta?.drawing?.number, f.meta?.drawing?.revision).rev)
+        continue
+      }
       const v = dJudge(ix, { name: f.file_name, size: f.file_size, number: f.meta?.drawing?.number, revision: f.meta?.drawing?.revision })
+      if (v.is === "same" || v.is === "newer") held.add(v.hit!.file_id)
       if (v.is === "same") same++
-      else if (v.is === "older") { if (path.some(l => FROZEN_FOLDER.test(l))) kept++; else old.push({ f, v, path }) }
+      else if (v.is === "older") { if (path.some(l => FROZEN_FOLDER.test(l))) kept++; else { old.push({ f, v, path }); owe(v.hit!, f.subfolder_key, path, v.rev || null) } }
       else if (v.is === "newer") newer.push({ file: f.file_name, rev: v.rev, portal: v.hit!.name, portal_rev: v.hit!.i.rev })
       else if (v.is === "missing") absent++
       else unsure++
     }
-    let moved = 0
+    let moved = 0, brought = 0; const notBrought: string[] = []
+    for (const id of held) owed.delete(id)
     const misspelt = folders.filter((f: any) => /superceded/i.test(f.label))
     if (!dry) {
       // One spelling everywhere
@@ -1206,9 +1254,14 @@ async function designCheck(only: string | null, dry: boolean) {
           meta: { ...(f.meta || {}), superseded: { by: `Design portal: ${v.hit!.name}`, at, from: f.subfolder_key } } }).eq("id", f.id)
         if (!error) moved++
       }
+      for (const o of owed.values()) {
+        if (Date.now() - started > 115_000) break
+        const r = await bringCurrent(p, o.cur, o.from, o.path).catch(e => ({ ok: false, why: String((e as Error).message || e) }))
+        if (r.ok) brought++; else notBrought.push(`${o.cur.name}: ${(r as any).why}`)
+      }
       await sb.from("design_checks").upsert({ project_id: p.id, checked_at: at, portal_files: rows.filter((r: any) => r.is_current).length, moved, newer, note: `${same} match the portal, ${old.length} older, ${newer.length} newer, ${absent} not in the portal, ${unsure} couldn't be compared, ${kept} older ones left in contract / planning sets` })
     }
-    out.push({ job: p.project_name, portal: rows.length, same, older: old.length, moved, newer: newer.length, missing: absent, unsure, kept, misspelt: misspelt.length,
+    out.push({ job: p.project_name, portal: rows.length, same, older: old.length, moved, to_bring: owed.size, brought, not_brought: notBrought, newer: newer.length, missing: absent, unsure, kept, misspelt: misspelt.length,
       ...(dry ? { into: new Set(old.map(o => o.f.subfolder_key)).size, newer_list: newer.map(n => `${n.file} (portal: ${n.portal})`), moves: old.map(o => `${o.path.slice(-3).join(" › ")} › ${o.f.file_name} → ${o.v.hit!.name}`) } : {}) })
   }
   return { ok: true, dry_run: dry, jobs: out }
@@ -1435,7 +1488,8 @@ async function planFor(g: any, item: any, ctx: any, threshold: number): Promise<
     if (type === "drawing") {
       const ix = await designIndex(project.id)
       const v = ix ? dJudge(ix, { name: item.file_name, size: item.file_size, number: g.drawing?.number, revision: g.drawing?.revision }) : null
-      if (v?.is === "same") return { status: "duplicate", reason: `Already in the Design portal as ${v.hit!.name}`, filed_to: { target: "design_portal", project_id: project.id, label: `Design portal › ${v.hit!.folder ? v.hit!.folder + " › " : ""}${v.hit!.name}` } }
+      // In the portal and in the CRM already: nothing to file. In the portal only: file this copy as normal
+      if (v?.is === "same" && ix!.held?.has(v.hit!.file_id)) return { status: "duplicate", reason: `Already in the Design portal as ${v.hit!.name}`, filed_to: { target: "design_portal", project_id: project.id, label: `Design portal › ${v.hit!.folder ? v.hit!.folder + " › " : ""}${v.hit!.name}` } }
       if (v?.is === "older") {
         decision.subfolder_key = "drawings"; decision.new_folder = { parent_key: "drawings", name: "Superseded" }
         decision.path_label = `${project.project_name} › 01. Drawings › Superseded`

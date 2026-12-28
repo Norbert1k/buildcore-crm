@@ -30,6 +30,7 @@ drop policy if exists design_register_read on public.design_register;
 create policy design_register_read on public.design_register for select to authenticated using (public.is_crm_staff());
 drop policy if exists design_checks_read on public.design_checks;
 create policy design_checks_read on public.design_checks for select to authenticated using (public.is_crm_staff());
+revoke all on public.design_register, public.design_checks from anon;
 revoke insert, update, delete on public.design_register, public.design_checks from anon, authenticated;
 grant select on public.design_register, public.design_checks to authenticated;
 grant all on public.design_register, public.design_checks to service_role;
