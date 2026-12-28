@@ -1318,6 +1318,14 @@ const sameCo = (a: unknown, b: unknown) => {
   return s.length >= 6 && l.startsWith(s + " ")
 }
 const coName = (s: unknown) => String(s || "").replace(/\s*[(–—|].*$/, "").replace(/\s+/g, " ").trim().slice(0, 120)
+// The reader gives a name and a record: if the two share no telling word, the record is wrong
+const PLAIN_CO = new Set(["ltd", "limited", "llp", "plc", "group", "the", "and", "company", "services", "service", "solutions", "building", "builders", "construction", "contractors", "supplies", "supply", "merchants", "systems", "consultants", "consulting", "consultancy", "associates", "engineering", "engineers", "electrical", "plumbing", "heating", "roofing", "drainage", "windows", "doors", "design", "designs", "hire", "materials", "products", "surveys", "trade", "london", "london's", "international", "national", "installations", "contracts", "trading", "enterprises", "partnership", "property", "projects"])
+const coWords = (s: unknown) => new Set(String(s || "").toLowerCase().replace(/&/g, " ").split(/[^a-z0-9]+/).filter(w => w.length >= 2 && !PLAIN_CO.has(w)))
+const sameFirm = (name: unknown, company: unknown) => {
+  if (!String(name || "").trim() || sameCo(name, company)) return true
+  const a = coWords(name), b = coWords(company)
+  return !a.size || !b.size ? normCo(name) === normCo(company) : [...a].some(w => b.has(w))
+}
 const isUs = (s: unknown) => /city construction|\bcltd\b|\bccg\b/i.test(String(s || ""))
 let companyChain: Promise<unknown> = Promise.resolve()
 function ensureCompany(want: { kind: "subcontractor" | "supplier"; name: string; trade: string | null }, item: any, g: any) {
@@ -1339,7 +1347,7 @@ async function readCompany(item: any): Promise<any> {
     const d = await r.json(); tally(d.usage)
     const m = (d.content || []).map((c: any) => c.text || "").join("").match(/\{[\s\S]*\}/)
     const o = m ? JSON.parse(m[0]) : {}
-    for (const k of Object.keys(o)) if (typeof o[k] !== "string" || !o[k].trim() || /^(null|n\/a|none|unknown)$/i.test(o[k].trim())) o[k] = null; else o[k] = o[k].trim().slice(0, 200)
+    for (const k of Object.keys(o)) if (typeof o[k] !== "string" || !o[k].trim() || /^(null|n\/a|none|unknown)$/i.test(o[k].trim())) o[k] = null; else o[k] = o[k].trim().replace(/\s*\n\s*/g, ", ").replace(/,\s*,/g, ",").slice(0, 200)
     // Our own details on the quote (the addressee) aren't theirs
     if (/@cltd\.co\.uk/i.test(o.email || "")) o.email = null
     if (/E14\s*5AA|DA14\s*6DW/i.test(o.postcode || "")) o.postcode = o.address = o.city = null
@@ -1401,8 +1409,9 @@ async function makeCompany(want: { kind: "subcontractor" | "supplier"; name: str
   const email = c.email || party.email || null
   const again = find(c.company_name || want.name, email)
   if (again) return again as any
-  // The name on the quote, unless the reader picked up a different firm
-  const name = c.company_name && (sameCo(c.company_name, want.name) || sameCo(want.name, c.company_name)) ? c.company_name : want.name
+  // The full legal name when the paper gives it and we didn't have it
+  const legal = (s: string) => /\b(ltd|limited|plc|llp)\.?$/i.test(s)
+  const name = c.company_name && legal(c.company_name) && !legal(want.name) && (sameCo(c.company_name, want.name) || sameCo(want.name, c.company_name)) ? c.company_name.replace(/\.$/, "") : want.name.replace(/\.$/, "")
   const note = `Added by the CRM from the quote "${cleanName(item.file_name)}" on ${new Date().toLocaleDateString("en-GB")}. Not approved yet — check the details before ordering.`
     + (c.company_number ? ` Company number ${c.company_number}.` : "")
   const base: any = { company_name: name, email, phone: c.phone || party.phone || null, address: c.address || null, city: c.city || null, postcode: c.postcode || null, website: c.website || null, status: "active", approved: false }
@@ -1486,8 +1495,8 @@ async function planFor(g: any, item: any, ctx: any, threshold: number): Promise<
   const pc = project ? (num(g.project_confidence) ?? 0) : 0
   const vendor = g.vendor || {}
   const vc = num(vendor.confidence) ?? 0
-  const sub = vendor.kind === "subcontractor" ? ctx.subcontractors.find((s: any) => s.id === vendor.id) : null
-  const sup = vendor.kind === "supplier" ? ctx.suppliers.find((s: any) => s.id === vendor.id) : null
+  const sub = vendor.kind === "subcontractor" ? ctx.subcontractors.find((s: any) => s.id === vendor.id && sameFirm(vendor.name, s.company_name)) : null
+  const sup = vendor.kind === "supplier" ? ctx.suppliers.find((s: any) => s.id === vendor.id && sameFirm(vendor.name, s.company_name)) : null
   const sure = (c: number) => c >= threshold
 
   if (type === "invoice" || type === "supplier_order") {

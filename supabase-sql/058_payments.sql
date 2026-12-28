@@ -154,7 +154,7 @@ create or replace function public.payment_no(t text) returns int language sql im
   select coalesce(substring(t from '(?i)(?:app(?:lication)?|afp|pn|no|a)[\s#._-]*0*(\d{1,3})(?!\d)$'), substring(t from '(?i)app[\s#._-]*0*(\d{1,3})(?!\d)'), substring(t from '^\D{0,4}0*(\d{1,3})(?!\d)'))::int $$;
 create or replace function public.payment_from_intake(i public.intake_items, p_quiet boolean default false) returns void
 language plpgsql security definer set search_path = public as $$
-declare g jsonb := i.guess; v_kind text; v_project uuid; v_company text; v_no text; v_claimed numeric; v_gross numeric; v_period date; v_got date; v_notice date; v_final date; v_basis text; v_days int; v_id uuid; v_job text; v_who uuid;
+declare g jsonb := i.guess; v_kind text; v_project uuid; v_company text; v_no text; v_claimed numeric; v_gross numeric; v_period date; v_got date; v_notice date; v_final date; v_basis text; v_days int; v_id uuid; v_job text; v_who uuid; v_sub uuid;
 begin
   if i.status not in ('filed','to_check') or g is null then return; end if;
   v_kind := case i.doc_type when 'subcontractor_application' then 'pay' when 'client_payment_notice' then 'invoice' end;
@@ -172,7 +172,10 @@ begin
   v_period := safe_date(g->'application'->>'period_to');
   v_got := coalesce(safe_date(substring(i.file_name from '^(\d{4}-\d{2}-\d{2})')), i.source_created_at::date, i.created_at::date);
   if v_kind = 'pay' then
-    v_company := coalesce((select company_name from subcontractors where id::text = g->'vendor'->>'id'), nullif(trim(g->'vendor'->>'name'), ''), 'Unknown subcontractor');
+    -- The directory's name when it agrees with the name on the paper (first word), else the paper's
+    select id, company_name into v_sub, v_company from subcontractors where id::text = g->'vendor'->>'id'
+      and (coalesce(trim(g->'vendor'->>'name'), '') = '' or lower(split_part(trim(company_name), ' ', 1)) = lower(split_part(trim(g->'vendor'->>'name'), ' ', 1)));
+    v_company := coalesce(v_company, nullif(trim(g->'vendor'->>'name'), ''), 'Unknown subcontractor');
     -- The Scheme for Construction Contracts, used where a subcontract doesn't say:
     -- due 7 days after the claim, notice within 5 days of that, final date 17 days after due
     v_notice := v_got + 12; v_final := v_got + 24;
@@ -198,7 +201,7 @@ begin
   if found then return; end if;
   insert into payments (kind, project_id, intake_item_id, doc_file_id, company, subcontractor_id, number, period_to, claimed, gross_to_date, received_on, notice_by, final_date, dates_basis, file_name)
   values (v_kind, v_project, i.id, (case when i.filed_to->>'file_id' ~ '^[0-9a-f-]{36}$' then (i.filed_to->>'file_id')::uuid end), v_company,
-    (select id from subcontractors where id::text = g->'vendor'->>'id'), v_no, v_period, v_claimed, v_gross, v_got, v_notice, v_final, v_basis,
+    v_sub, v_no, v_period, v_claimed, v_gross, v_got, v_notice, v_final, v_basis,
     regexp_replace(i.file_name, '^\d{4}-\d{2}-\d{2}[_ ]\d{3,4}\s*-\s*\S+@\S+\s*-\s*', ''))
   on conflict (intake_item_id) do update set doc_file_id = coalesce(excluded.doc_file_id, payments.doc_file_id), updated_at = now()
     where payments.doc_file_id is distinct from coalesce(excluded.doc_file_id, payments.doc_file_id)
