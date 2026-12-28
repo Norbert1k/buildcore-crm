@@ -54,11 +54,11 @@ begin
     insert into payment_events (payment_id, actor_name, step, amount, note) values (p.id, 'Xero', 'received', s.amount_paid, concat_ws(' ', s.invoice_number, 'paid', to_char(s.fully_paid_on_date, 'DD Mon YYYY')));
     n_rec := n_rec + 1;
   end loop;
-  -- Money out: same firm, the amount applied for or agreed, in full or less 3% / 5% retention
+  -- Money out: same firm, the amount applied for or agreed, in full or less 2.5%, 3% or 5% (discount or retention)
   for p in select * from payments where kind = 'pay' and status in ('new','checked','approved') and coalesce(agreed, claimed) > 0 and xero_invoice_id is null loop
     select array_agg(x.xero_invoice_id) into v_ids from xero_bills x
       where x.status = 'PAID' and firm_word(x.contact_name) = firm_word(p.company) and firm_word(p.company) <> ''
-        and exists (select 1 from unnest(array[p.claimed, p.claimed * 0.97, p.claimed * 0.95, p.agreed]) a where abs(x.sub_total - a) < 0.02)
+        and exists (select 1 from unnest(array[p.claimed, p.claimed * 0.975, p.claimed * 0.97, p.claimed * 0.95, p.agreed]) a where abs(x.sub_total - a) < 0.02)
         and x.date between p.received_on - 7 and p.received_on + 60
         and not exists (select 1 from payments q where q.kind = 'pay' and q.xero_invoice_id = x.xero_invoice_id);
     if coalesce(array_length(v_ids, 1), 0) <> 1 then continue; end if;
@@ -82,7 +82,7 @@ begin
   select pay_days_after_approval into v from subcontractors where id = new.subcontractor_id;
   if v is null then return new; end if;
   if tg_op = 'INSERT' then
-    new.final_date := null; new.dates_basis := 'Payment is ' || v || ' days after we approve the application';
+    new.notice_by := null; new.final_date := null; new.dates_basis := 'Payment is ' || v || ' days after we approve the application';
   elsif new.status = 'approved' and old.status is distinct from 'approved' then
     new.final_date := current_date + v; new.dates_basis := 'Payment is ' || v || ' days after we approved the application';
   end if;
