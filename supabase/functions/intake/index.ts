@@ -2373,6 +2373,9 @@ async function settle(dry: boolean, max: number) {
       const plan: Plan = await planFor(g, item, ctx, threshold)
       if (dry || st?.trial !== false) { res.push({ file: cleanName(item.file_name).slice(0, 80), was: String(item.reason || "").slice(0, 70), now: plan.status, why: plan.reason?.slice(0, 160), firm: g.vendor?.name, trade: g.quote?.trade, to: plan.decision?.new_request_title || (plan.decision?.task_id ? "existing: " + ctx.requests.find((t: any) => t.id === plan.decision.task_id)?.title : null) || plan.decision?.path_label || plan.filed_to?.label, co: plan.decision?.new_company?.name }); n[plan.status === "to_check" ? "waiting" : plan.status] = (n[plan.status === "to_check" ? "waiting" : plan.status] || 0) + 1; continue }
       if (plan.status === "filed") {
+        // Claimed first: a second run, or a person filing it by hand meanwhile, can't file it twice
+        const { data: mine } = await sb.from("intake_items").update({ guess: g, updated_at: now }).eq("id", item.id).eq("status", "to_check").eq("updated_at", item.updated_at).select("id")
+        if (!mine?.length) continue
         item.guess = g
         const r: any = await fileItem(item, plan.decision, null)
         await sb.from("intake_items").update({ status: r.status, reason: plan.reason || item.reason, filed_to: r.filed_to, filed_at: now, filed_by: null, guess: g, updated_at: now }).eq("id", item.id)
