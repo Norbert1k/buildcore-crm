@@ -2,7 +2,9 @@
 //
 // Read-only link to Xero for the CRM robot. Pulls ACCPAY bills into
 // xero_bills + xero_bill_lines, and hands the robot the supplier invoice
-// attached to a bill so it can see what was bought for which job.
+// attached to a bill so it can see what was bought for which job. It also notes
+// our own sales invoices (number, amount, paid or not) so Payments keeps itself
+// up to date.
 // Nothing is ever written to Xero.
 //
 // Modes (POST body):
@@ -206,7 +208,7 @@ async function fetchBills(
   supabase: SupabaseClient,
   conn: XeroConnection,
   since: Date,
-  options: { onePageOnly?: boolean } = {},
+  options: { onePageOnly?: boolean; type?: 'ACCPAY' | 'ACCREC' } = {},
 ): Promise<{ bills: any[]; finalConn: XeroConnection }> {
   const all: any[] = []
   let page = 1
@@ -214,7 +216,7 @@ async function fetchBills(
 
   while (true) {
     const params = new URLSearchParams({
-      where: 'Type=="ACCPAY"',
+      where: `Type=="${options.type || 'ACCPAY'}"`,
       page: String(page),
       order: 'UpdatedDateUTC ASC',
     })
@@ -331,6 +333,26 @@ async function batchUpsert(
     upserted += chunk.length
   }
   return upserted
+}
+
+// Our sales invoices → Payments. A problem here never stops the bills.
+async function syncSales(supabase: SupabaseClient, since: Date): Promise<any> {
+  try {
+    const { count } = await supabase.from('xero_sales').select('xero_invoice_id', { count: 'exact', head: true })
+    const conn = await getXeroConnection(supabase)
+    if (!conn) return { error: 'Xero is not connected' }
+    const { bills } = await fetchBills(supabase, conn, count ? since : new Date('2026-01-01T00:00:00Z'), { type: 'ACCREC' })
+    await batchUpsert(supabase, 'xero_sales', bills.map(b => {
+      const { currency_code: _c, raw_payload: _r, ...row } = buildBillRow(b)
+      return row
+    }), 'xero_invoice_id', LINE_BATCH)
+    const { data, error } = await supabase.rpc('payment_match_xero')
+    if (error) throw new Error(error.message)
+    return { read: bills.length, ...data }
+  } catch (e) {
+    console.error('[xero-sync] sales:', e)
+    return { error: String((e as Error).message || e).slice(0, 300) }
+  }
 }
 
 // The supplier invoice attached to a bill (first PDF, else first image)
@@ -487,6 +509,7 @@ Deno.serve(async (req) => {
 
     const billsUpserted = await batchUpsert(supabase, 'xero_bills', billRows, 'xero_invoice_id', BILL_BATCH)
     const linesUpserted = await batchUpsert(supabase, 'xero_bill_lines', lineRows, 'xero_invoice_id,line_item_id', LINE_BATCH)
+    const sales = await syncSales(supabase, since)
 
     await finish({
       status: 'success',
@@ -505,6 +528,7 @@ Deno.serve(async (req) => {
       lines_upserted: linesUpserted,
       lines_matched: totalMatched,
       lines_unmatched: totalUnmatched,
+      sales,
       log_id: logId,
     })
 

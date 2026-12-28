@@ -928,7 +928,7 @@ function billIsGoods(bill: any, lines: any[]) {
   return !otherOnly
 }
 
-async function xeroRun(limit = XERO_PER_RUN) {
+async function xeroRun(limit = XERO_PER_RUN, force = false) {
   const started = Date.now()
   const st = await (await xeroCall({ mode: "status" })).json().catch(() => ({}))
   if (!st.connected) return { ok: false, note: "Xero isn't connected (Inbox › Settings)" }
@@ -936,10 +936,10 @@ async function xeroRun(limit = XERO_PER_RUN) {
   // 1. New bills from Xero, at most every 6 hours
   let sync = ""
   const last = st.last_sync
-  if (!last || Date.now() - new Date(last.started_at).getTime() > 6 * 3600e3) {
+  if (force || !last || Date.now() - new Date(last.started_at).getTime() > 6 * 3600e3) {
     const r = await xeroCall({ mode: "full" })
     const o = await r.json().catch(() => ({}))
-    sync = r.ok ? `${o.bills_fetched ?? 0} bills synced` : `Xero sync failed: ${o.error || r.status}`
+    sync = r.ok ? `${o.bills_fetched ?? 0} bills synced${o.sales ? ` · sales ${JSON.stringify(o.sales)}` : ""}` : `Xero sync failed: ${o.error || r.status}`
     if (!r.ok) return { ok: false, note: sync }
   }
 
@@ -2506,7 +2506,7 @@ Deno.serve(async (req) => {
       return json({ ...(r || {}), rules: st?.learned_rules || "" })
     }
     if (action === "resort") return json(await resortLoose(isUuid(body.project_id) ? body.project_id : null, body.dry_run !== false, Math.min(60, Number(body.max) || 30)))
-    if (action === "xero") return json(await xeroRun(cron ? XERO_PER_RUN : 3))
+    if (action === "xero") return json(await xeroRun(cron ? Math.min(XERO_PER_RUN, num(body?.max) ?? XERO_PER_RUN) : 3, cron && body?.force === true))
     if (action === "xero_status") {
       const st = await (await xeroCall({ mode: "status" })).json().catch(() => ({}))
       const { data: rs } = await sb.from("xero_bill_reads").select("status").limit(20000)
