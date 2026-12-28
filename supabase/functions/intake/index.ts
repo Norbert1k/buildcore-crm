@@ -1907,6 +1907,17 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
       ;({ data: q, error: qErr } = await sb.from("task_quotes").insert(qRow).select("id").single())
     }
     if (qErr) throw new Error(qErr.message)
+    // A later version of a quote already listed (same firm, request and price, sharing a quote number): the earlier one is kept, marked expired
+    if (!actorId && net != null && (qRow.subcontractor_id || qRow.supplier_id)) {
+      const nums = (t: any): string[] => String(t || "").match(/\d{5,}/g) || []
+      const mine = nums(g.quote?.reference)
+      if (mine.length) {
+        const { data: old } = await sb.from("task_quotes").select("id, amount, notes, received_date").eq("task_id", taskId).eq("status", "pending").is("created_by", null)
+          .eq(qRow.subcontractor_id ? "subcontractor_id" : "supplier_id", qRow.subcontractor_id || qRow.supplier_id).neq("id", q!.id).limit(50)
+        for (const o of old || []) if (Math.abs(Number(o.amount) - net) < 1 && String(o.received_date) <= String(qRow.received_date) && nums(o.notes).some((n: string) => mine.includes(n)))
+          await sb.from("task_quotes").update({ status: "expired", notes: `${o.notes || ""} · Replaced by a later version at the same price` }).eq("id", o.id).eq("status", "pending")
+      }
+    }
     await sb.from("task_activity").insert({ task_id: taskId, actor_id: actorId, action: "file_uploaded", details: { file_name: item.file_name, via: "inbox" } })
     const { data: t } = await sb.from("tasks").select("title").eq("id", taskId).maybeSingle()
     Object.assign(out, { project_id: p.id, task_id: taskId, quote_id: q!.id, label: `Quotes › ${p.project_name} › ${t?.title || "request"} (${vendorName})` })
