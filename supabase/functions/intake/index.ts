@@ -1175,19 +1175,30 @@ function wrongBuilding(portalFolder: string, path: string[], tops: string[]) {
   const want = bldWords(portalFolder.split(" › ")[0] || ""), hits = (l: string) => [...bldWords(l)].some(w => want.has(w))
   return want.size > 0 && tops.some(hits) && !hits(path[0] || "")
 }
-async function bringCurrent(p: any, cur: DRow, from: string, fromPath: string[], tops: string[]) {
+// Stage 3 › Mechanical › Schematics → the Stage 4 folder beside it, and as far down as the same names go
+function sisterStage(from: string, want: string, folders: any[]): string | null {
+  const byKey = new Map(folders.map((f: any) => [f.folder_key, f])), bare = (l: string) => String(l).replace(NUM_RE, "").replace(/s\b/g, "").trim().toLowerCase()
+  const down: string[] = []
+  for (let f: any = byKey.get(from), n = 0; f && n < 12; f = byKey.get(f.parent_key), n++) {
+    if (!stageOf(f.label)) { down.unshift(bare(f.label)); continue }
+    const sisters = folders.filter((x: any) => x.parent_key === f.parent_key && stageOf(x.label) === want && !OLD_FOLDER.test(x.label))
+    if (sisters.length !== 1) return null
+    let at = sisters[0].folder_key
+    for (const name of down) { const next = folders.find((x: any) => x.parent_key === at && bare(x.label) === name); if (!next) break; at = next.folder_key }
+    return at
+  }
+  return null
+}
+async function bringCurrent(p: any, cur: DRow, from: string, fromPath: string[], tops: string[], folders: any[]) {
   if (Number(cur.file_size) > 30_000_000) return { ok: false, why: "too big to copy" }
   let sub = from
   const want = stageOf(cur.folder || ""), have = stageOf(fromPath.join(" "))
   const drawing = { number: cur.number, revision: cur.revision }
-  const astray = wrongBuilding(cur.folder || "", fromPath, tops)
-  if (astray || (want && have && want !== have)) {
-    const place = await choosePlace(p.id, "drawings", { file_name: cur.name, source_path: cur.folder }, { doc_type: "drawing", summary: `${cur.name} — in the Design portal under ${cur.folder}`, drawing: { ...drawing, stage: want, building: (cur.folder || "").split(" › ")[0] } })
-    if ((!place.new_folder && (!place.subfolder_key || place.subfolder_key === "drawings")) || (place.new_folder && place.new_folder.parent_key === "drawings") || place.confidence < 0.8 || OLD_FOLDER.test(place.path || "") || (stageOf(place.path || "") && stageOf(place.path || "") !== want) || wrongBuilding(cur.folder || "", String(place.path || "").split(" / "), tops)) return { ok: false, why: `no matching folder here for ${cur.folder}` }
-    if (place.new_folder) {
-      const f = await ensureFolder(p.id, place.new_folder.parent_key, String(place.new_folder.name).slice(0, 60))
-      sub = place.new_folder.sub ? (await ensureFolder(p.id, f.key, String(place.new_folder.sub).slice(0, 60))).key : f.key
-    } else sub = place.subfolder_key!
+  if (wrongBuilding(cur.folder || "", fromPath, tops)) return { ok: false, why: `the portal has it under ${cur.folder}, this folder is another building` }
+  if (want && have && want !== have) {
+    const to = sisterStage(from, want, folders)
+    if (!to) return { ok: false, why: `no Stage ${want} folder beside this one` }
+    sub = to
   }
   const { data: there } = await sb.from("project_doc_files").select("id").eq("project_id", p.id).eq("subfolder_key", sub).eq("file_name", cur.name).limit(1)
   if (there?.length) return { ok: false, why: "already there" }
@@ -1271,7 +1282,7 @@ async function designCheck(only: string | null, dry: boolean) {
       }
       for (const o of owed.values()) {
         if (Date.now() - started > 115_000) break
-        const r = await bringCurrent(p, o.cur, o.from, o.path, tops).catch(e => ({ ok: false, why: String((e as Error).message || e) }))
+        const r = await bringCurrent(p, o.cur, o.from, o.path, tops, folders).catch(e => ({ ok: false, why: String((e as Error).message || e) }))
         if (r.ok) brought++; else { notBrought.push(`${o.cur.name}: ${(r as any).why}`); if (!/Claude \d|download|portal didn't|timed? ?out/i.test((r as any).why)) skipped[o.cur.id] = `${o.cur.name}: ${(r as any).why}` }
       }
       await sb.from("design_checks").upsert({ project_id: p.id, checked_at: at, portal_files: rows.filter((r: any) => r.is_current).length, moved, newer, skipped, note: `${same} match the portal, ${old.length} older, ${newer.length} newer, ${absent} not in the portal, ${unsure} couldn't be compared, ${kept} older ones left in contract / planning sets` })
