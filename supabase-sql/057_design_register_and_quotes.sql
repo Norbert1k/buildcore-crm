@@ -24,6 +24,7 @@ create table if not exists public.design_checks (
   newer        jsonb not null default '[]',     -- CRM copies newer than the portal: the design team should upload them
   note         text
 );
+alter table public.design_checks add column if not exists skipped jsonb not null default '{}';   -- version id → why its current copy wasn't brought over
 alter table public.design_register enable row level security;
 alter table public.design_checks  enable row level security;
 drop policy if exists design_register_read on public.design_register;

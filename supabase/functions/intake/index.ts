@@ -1182,9 +1182,12 @@ async function bringCurrent(p: any, cur: DRow, from: string, fromPath: string[],
   const drawing = { number: cur.number, revision: cur.revision }
   const astray = wrongBuilding(cur.folder || "", fromPath, tops)
   if (astray || (want && have && want !== have)) {
-    const place = await choosePlace(p.id, "drawings", { file_name: cur.name, source_path: cur.folder }, { doc_type: "drawing", summary: `${cur.name} — in the Design portal under ${cur.folder}`, drawing: { ...drawing, stage: want, building: (cur.folder || "").split(" › ")[0] } }, { noNew: true })
-    if (!place.subfolder_key || place.subfolder_key === "drawings" || place.confidence < 0.85 || OLD_FOLDER.test(place.path || "") || (stageOf(place.path || "") && stageOf(place.path || "") !== want) || wrongBuilding(cur.folder || "", String(place.path || "").split(" / "), tops)) return { ok: false, why: `no matching folder here for ${cur.folder}` }
-    sub = place.subfolder_key
+    const place = await choosePlace(p.id, "drawings", { file_name: cur.name, source_path: cur.folder }, { doc_type: "drawing", summary: `${cur.name} — in the Design portal under ${cur.folder}`, drawing: { ...drawing, stage: want, building: (cur.folder || "").split(" › ")[0] } })
+    if ((!place.new_folder && (!place.subfolder_key || place.subfolder_key === "drawings")) || (place.new_folder && place.new_folder.parent_key === "drawings") || place.confidence < 0.8 || OLD_FOLDER.test(place.path || "") || (stageOf(place.path || "") && stageOf(place.path || "") !== want) || wrongBuilding(cur.folder || "", String(place.path || "").split(" / "), tops)) return { ok: false, why: `no matching folder here for ${cur.folder}` }
+    if (place.new_folder) {
+      const f = await ensureFolder(p.id, place.new_folder.parent_key, String(place.new_folder.name).slice(0, 60))
+      sub = place.new_folder.sub ? (await ensureFolder(p.id, f.key, String(place.new_folder.sub).slice(0, 60))).key : f.key
+    } else sub = place.subfolder_key!
   }
   const { data: there } = await sb.from("project_doc_files").select("id").eq("project_id", p.id).eq("subfolder_key", sub).eq("file_name", cur.name).limit(1)
   if (there?.length) return { ok: false, why: "already there" }
@@ -1251,6 +1254,10 @@ async function designCheck(only: string | null, dry: boolean) {
     }
     let moved = 0, brought = 0; const notBrought: string[] = []
     for (const id of held) owed.delete(id)
+    // Couldn't be placed last time: not asked again until the portal has another revision of it
+    const { data: last } = await sb.from("design_checks").select("skipped").eq("project_id", p.id).maybeSingle()
+    const skipped: Record<string, string> = Object.fromEntries(Object.entries((last?.skipped || {}) as Record<string, string>).filter(([id]) => ix.rows.some(r => r.id === id && r.is_current)))
+    for (const [id, o] of [...owed]) if (skipped[o.cur.id]) owed.delete(id)
     const misspelt = folders.filter((f: any) => /superceded/i.test(f.label))
     if (!dry) {
       // One spelling everywhere
@@ -1265,9 +1272,9 @@ async function designCheck(only: string | null, dry: boolean) {
       for (const o of owed.values()) {
         if (Date.now() - started > 115_000) break
         const r = await bringCurrent(p, o.cur, o.from, o.path, tops).catch(e => ({ ok: false, why: String((e as Error).message || e) }))
-        if (r.ok) brought++; else notBrought.push(`${o.cur.name}: ${(r as any).why}`)
+        if (r.ok) brought++; else { notBrought.push(`${o.cur.name}: ${(r as any).why}`); if (!/Claude \d|download|portal didn't|timed? ?out/i.test((r as any).why)) skipped[o.cur.id] = `${o.cur.name}: ${(r as any).why}` }
       }
-      await sb.from("design_checks").upsert({ project_id: p.id, checked_at: at, portal_files: rows.filter((r: any) => r.is_current).length, moved, newer, note: `${same} match the portal, ${old.length} older, ${newer.length} newer, ${absent} not in the portal, ${unsure} couldn't be compared, ${kept} older ones left in contract / planning sets` })
+      await sb.from("design_checks").upsert({ project_id: p.id, checked_at: at, portal_files: rows.filter((r: any) => r.is_current).length, moved, newer, skipped, note: `${same} match the portal, ${old.length} older, ${newer.length} newer, ${absent} not in the portal, ${unsure} couldn't be compared, ${kept} older ones left in contract / planning sets` })
     }
     out.push({ job: p.project_name, portal: rows.length, same, older: old.length, moved, to_bring: owed.size, brought, not_brought: notBrought, newer: newer.length, missing: absent, unsure, kept, misspelt: misspelt.length,
       ...(dry ? { into: new Set(old.map(o => o.f.subfolder_key)).size, newer_list: newer.map(n => `${n.file} (portal: ${n.portal})`), moves: old.map(o => `${o.path.slice(-3).join(" › ")} › ${o.f.file_name} → ${o.v.hit!.name}`) } : {}) })
