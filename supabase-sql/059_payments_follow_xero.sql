@@ -6,11 +6,12 @@
 -- Only a clear, single match counts; anything else stays for a person. Read-only on Xero.
 create table if not exists public.xero_sales (
   xero_invoice_id text primary key,
-  invoice_number text, reference text, contact_name text, status text,
+  invoice_number text, reference text, contact_name text, contact_id text, status text,
   date date, due_date date, fully_paid_on_date date,
   sub_total numeric, total numeric, amount_due numeric, amount_paid numeric,
   updated_date_utc timestamptz, synced_at timestamptz not null default now()
 );
+alter table public.xero_sales add column if not exists contact_id text;
 alter table public.xero_sales enable row level security;
 drop policy if exists xero_sales_read on public.xero_sales;
 create policy xero_sales_read on public.xero_sales for select to authenticated using (public.can_see_payments());
