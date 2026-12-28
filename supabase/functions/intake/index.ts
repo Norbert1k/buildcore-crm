@@ -1497,6 +1497,8 @@ async function planFor(g: any, item: any, ctx: any, threshold: number): Promise<
   const vc = num(vendor.confidence) ?? 0
   const sub = vendor.kind === "subcontractor" ? ctx.subcontractors.find((s: any) => s.id === vendor.id && sameFirm(vendor.name, s.company_name)) : null
   const sup = vendor.kind === "supplier" ? ctx.suppliers.find((s: any) => s.id === vendor.id && sameFirm(vendor.name, s.company_name)) : null
+  // A record that doesn't match the name isn't used anywhere further down (RAMS, insurance, payments)
+  if (vendor.id && !sub && !sup) g.vendor = { ...vendor, id: null, _wrong_id: vendor.id }
   const sure = (c: number) => c >= threshold
 
   if (type === "invoice" || type === "supplier_order") {
