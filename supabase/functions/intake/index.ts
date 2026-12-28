@@ -1269,6 +1269,8 @@ async function designCheck(only: string | null, dry: boolean) {
     const { data: last } = await sb.from("design_checks").select("skipped").eq("project_id", p.id).maybeSingle()
     const skipped: Record<string, string> = Object.fromEntries(Object.entries((last?.skipped || {}) as Record<string, string>).filter(([id]) => ix.rows.some(r => r.id === id && r.is_current)))
     for (const [id, o] of [...owed]) if (skipped[o.cur.id]) owed.delete(id)
+    // Two newer revisions of one drawing: only the newest needs uploading
+    for (let i = newer.length - 1; i >= 0; i--) if (newer.some((n, k) => k !== i && n.portal === newer[i].portal && dCmp(n.rev, newer[i].rev) === 1)) newer.splice(i, 1)
     const misspelt = folders.filter((f: any) => /superceded/i.test(f.label))
     if (!dry) {
       // One spelling everywhere
