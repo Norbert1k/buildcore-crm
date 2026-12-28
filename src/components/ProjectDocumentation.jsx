@@ -74,6 +74,17 @@ const TEMPLATE_FOLDERS = [
 //
 // Custom (user-created) child folders are NEVER given a toggle directly —
 // their visibility is implied by their template parent.
+// A folder that still has sub-folders can't be deleted: deleting it used to leave
+// the sub-folders' files stored but in no folder anyone could open. Returns the
+// message to show, or null when it's safe to delete.
+async function subFoldersOf(projectId, key) {
+  const { data, error } = await supabase.from('project_doc_folders').select('label').eq('project_id', projectId).eq('parent_key', key).order('label')
+  if (error) return 'Couldn’t check what’s inside this folder — try again.'
+  if (!data?.length) return null
+  const names = data.slice(0, 3).map(f => `“${f.label}”`).join(', ')
+  return `This folder still has ${data.length} sub-folder${data.length === 1 ? '' : 's'} (${names}${data.length > 3 ? '…' : ''}). Move, merge or delete ${data.length === 1 ? 'it' : 'them'} first, so no files are lost.`
+}
+
 const PORTAL_TILE_TARGETS = [
   // Top-level template folders that map to portal tiles
   ['01-project-order',       null],
@@ -1290,6 +1301,8 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
   }
 
   async function deleteFolder() {
+    const inside = await subFoldersOf(projectId, subfolder.key)
+    if (inside) { setConfirmDelFolder(false); folderErr(new Error(inside)); return }
     await supabase.from('project_doc_files').delete().eq('project_id', projectId).eq('subfolder_key', subfolder.key)
     await supabase.from('project_doc_folders').delete().eq('folder_key', subfolder.key).eq('project_id', projectId)
     setConfirmDelFolder(false)
@@ -2798,6 +2811,8 @@ export default function ProjectDocumentation({ projectId, projectName, projectSt
             canManage={canManage} canAddFolders={canAddFolders} allFileCounts={fileCounts}
             treeVersion={treeVersion} refreshTree={refreshTree}
             onDeleteFolder={async (key) => {
+              const inside = await subFoldersOf(projectId, key)
+              if (inside) { window.alert(inside); return }
               if (!window.confirm('Delete this folder and ALL its files? This cannot be undone.')) return
               await supabase.from('project_doc_files').delete().eq('project_id', projectId).eq('folder_key', key)
               await supabase.from('project_doc_folders').delete().eq('folder_key', key).eq('project_id', projectId)
