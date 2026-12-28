@@ -1305,7 +1305,7 @@ async function designCheck(only: string | null, dry: boolean) {
 // person does that), with every detail the quote itself gives. What's still
 // missing is listed in Needs attention until someone completes it. A quote with no
 // request to sit under opens one for that trade, so prices line up side by side.
-const COMPANY_MODEL = Deno.env.get("COMPANY_MODEL") || "claude-haiku-5-5"
+const COMPANY_MODEL = Deno.env.get("COMPANY_MODEL") || MODEL      // once per company; the cheapest model missed printed addresses
 const FREE_MAIL = /^(gmail|googlemail|hotmail|outlook|live|yahoo|icloud|me|aol|btinternet|sky|virginmedia|mail|protonmail|cltd)\./i
 const domainOf = (e: unknown) => { const m = String(e || "").toLowerCase().trim().match(/@([a-z0-9.-]+\.[a-z]{2,})$/); return m && !FREE_MAIL.test(m[1]) ? m[1] : null }
 const normCo = (s: unknown) => String(s || "").toLowerCase().replace(/&/g, " and ").replace(/\([^)]*\)/g, " ")
@@ -1333,9 +1333,9 @@ async function readCompany(item: any): Promise<any> {
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST", headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({ model: COMPANY_MODEL, max_tokens: 700, messages: [{ role: "user", content: [...parts, { type: "text", text:
-        `This is a quotation sent TO City Construction Group (CCG / CLTD). From its letterhead, footer or signature, give the details of the company that SENT it. Copy exactly what is printed; null for anything not printed. Never give City Construction Group's own details, a site address or a delivery address, and never give bank details.\nJSON only: {"company_name":..,"contact_name":..,"contact_role":..,"email":..,"phone":..,"address":"street lines","city":..,"postcode":..,"website":..,"vat_number":..,"company_number":..,"payment_terms":..}` }] }] }),
+        `This is a quotation sent TO City Construction Group (CCG / CLTD). From its letterhead, footer or signature, give the details of the company that SENT it. Look at the whole page, including small print, headers, footers and the sign-off: the sender's own address, phone and email are nearly always there. Copy what is printed; null only for what really isn't there. City Construction Group (One Canada Square, London E14 5AA) is the customer and any site or delivery address is the job, so never give those; never give bank details. contact_name is a person at the sending company (who prepared or signed the quote), not our own staff.\nJSON only: {"company_name":..,"contact_name":..,"contact_role":..,"email":..,"phone":..,"address":"street lines","city":..,"postcode":..,"website":..,"vat_number":..,"company_number":..,"payment_terms":..}` }] }] }),
     })
-    if (!r.ok) return {}
+    if (!r.ok) { const t = `Claude ${r.status}: ${(await r.text()).slice(0, 120)}`; if (OUTAGE.test(t)) throw new Error(t); console.warn("company details:", t); return {} }
     const d = await r.json(); tally(d.usage)
     const m = (d.content || []).map((c: any) => c.text || "").join("").match(/\{[\s\S]*\}/)
     const o = m ? JSON.parse(m[0]) : {}
@@ -1350,8 +1350,39 @@ async function readCompany(item: any): Promise<any> {
       o.postcode = /^[A-Z]{1,2}\d[A-Z\d]?\d[A-Z]{2}$/.test(pc) ? `${pc.slice(0, -3)} ${pc.slice(-3)}` : null
     }
     if (o.email && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(o.email)) o.email = null
+    if (/@cltd\.co\.uk/i.test(String(o.contact_name || ""))) o.contact_name = null
     return o
-  } catch { return {} }
+  } catch (e) { if (OUTAGE.test(String((e as Error).message))) throw e; console.warn("company details:", (e as Error).message); return {} }
+}
+// Gaps in a company the CRM added: read its own quotes once more and fill blanks only
+async function completeCompanies(max = 6) {
+  const like = "Added by the CRM from the quote%", empty = (v: unknown) => !String(v ?? "").trim() || /^to confirm$/i.test(String(v).trim())
+  let filled = 0, looked = 0
+  for (const table of ["suppliers", "subcontractors"] as const) {
+    const { data: cs } = await sb.from(table).select("*").like("notes", like).limit(500)
+    for (const c of (cs || []) as any[]) {
+      if (looked >= max) return { looked, filled }
+      const keys = ["contact_name", "email", "phone", "address", "city", "postcode", "website", ...(table === "suppliers" ? ["payment_terms"] : ["vat_number"])]
+      if (!["contact_name", "email", "phone", "address", "postcode"].some(k => empty(c[k]))) continue
+      const { data: qs } = await sb.from("task_quotes").select("id").eq(table === "suppliers" ? "supplier_id" : "subcontractor_id", c.id).order("created_at", { ascending: false }).limit(20)
+      const ids = (qs || []).map((q: any) => q.id)
+      if (!ids.length) continue
+      const { data: items } = await sb.from("intake_items").select("*").in("filed_to->>quote_id", ids).limit(20)
+      const item = (items || []).find((i: any) => !i.guess?._details_read)
+      if (!item) continue
+      looked++
+      const d = await readCompany(item)
+      await sb.from("intake_items").update({ guess: { ...item.guess, _details_read: true } }).eq("id", item.id)
+      // A different firm's paper (a forwarded or attached quote) fills nothing in
+      if (!d.company_name || !(sameCo(d.company_name, c.company_name) || sameCo(c.company_name, d.company_name))) continue
+      const patch: any = {}
+      for (const k of keys) if (empty(c[k]) && !empty(d[k])) patch[k] = d[k]
+      // An address only comes whole
+      if ((patch.address || patch.city) && !(patch.postcode || c.postcode)) { delete patch.address; delete patch.city }
+      if (Object.keys(patch).length) { const { error } = await sb.from(table).update(patch).eq("id", c.id); if (!error) filled++ }
+    }
+  }
+  return { looked, filled }
 }
 async function makeCompany(want: { kind: "subcontractor" | "supplier"; name: string; trade: string | null }, item: any, g: any) {
   const [subs, sups] = await Promise.all([
@@ -2386,7 +2417,9 @@ async function settle(dry: boolean, max: number) {
       } else { await sb.from("intake_items").update({ guess: { ...g, ...(plan.decision ? { _plan: plan.decision } : {}) }, ...(String(item.reason || "").startsWith("Second look") ? {} : { reason: plan.reason || item.reason }) }).eq("id", item.id); n.waiting++ }
     } catch (e) { n.error++; await sb.from("intake_items").update({ guess: g, last_error: String((e as Error).message || e).slice(0, 300) }).eq("id", item.id) }
   }
-  return { ok: true, dry_run: dry, looked_at: res.length || Object.values(n).reduce((a, b) => a + b, 0), ...n, ...(dry ? { items: res } : {}), ...cacheNote() }
+  // Time left: fill gaps in the companies added from quotes
+  const details = !dry && st?.trial === false && Date.now() - started < 80_000 ? await completeCompanies(n.filed ? 3 : 8).catch(e => ({ error: String((e as Error).message || e) })) : null
+  return { ok: true, dry_run: dry, ...(details ? { details } : {}), looked_at: res.length || Object.values(n).reduce((a, b) => a + b, 0), ...n, ...(dry ? { items: res } : {}), ...cacheNote() }
 }
 
 // ─── HTTP ────────────────────────────────────────────────────────────────────
