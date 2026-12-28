@@ -1938,3 +1938,5 @@ tfoot .proj-total td { font-weight: 700; background: var(--surface2); border-bot
 .pay-log { list-style: none; margin: 16px 0 0; padding: 12px 0 0; border-top: 1px solid var(--border); font-size: 13px; }
 .pay-log li { padding: 3px 0; } .pay-log span { color: var(--text3); }
 @media (max-width: 600px) { .pay-form .btn { flex: 1 1 100%; min-height: 44px; justify-content: center; } .pay-tot { margin-left: 0; flex-basis: 100%; } }
+
+.need-details { margin: 12px 0; padding: 10px 12px; border-radius: 8px; background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-border); font-size: 14px; }

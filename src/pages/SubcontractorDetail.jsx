@@ -1,3 +1,4 @@
+import { addedByAgent, missingDetails } from '../lib/companyDetails'
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
@@ -309,6 +310,9 @@ export default function SubcontractorDetail() {
         )}
 
         {/* Notes */}
+        {addedByAgent(sub) && missingDetails(sub, 'subcontractor', docs).length > 0 && (
+          <div className="need-details"><b>Complete before ordering.</b> Missing: {missingDetails(sub, 'subcontractor', docs).join(', ')}.</div>
+        )}
         {sub.notes && (
           <div style={{ marginTop: 10, padding: '10px 14px', background: 'var(--surface2)', borderRadius: 'var(--radius)', fontSize: 14, color: 'var(--text2)', whiteSpace: 'pre-wrap', lineHeight: 1.7 }}>
             {sub.notes}

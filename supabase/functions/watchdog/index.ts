@@ -7,7 +7,8 @@
 //   at the claimed %) · two versions of one PA · PA hidden from the client ·
 //   CFF behind the PAs · no payment notice yet · completion close / passed ·
 //   insurance expired or about to · quote requests with no prices ·
-//   Inbox files and subcontractor applications waiting · loose drawings
+//   payments to check / approve / pay / invoice · Inbox files waiting · drawings newer
+//   than the Design portal · new companies with details missing · loose drawings
 //
 // Items close themselves once the job is done; "Not relevant" keeps one away.
 // One-tap fixes only ever hide/archive — nothing is deleted.
@@ -280,11 +281,51 @@ async function check(): Promise<Alert[]> {
   // 11. Inbox: subcontractor applications and files waiting
   const { data: waiting } = await sb.from("intake_items").select("id, file_name, doc_type, summary, created_at, guess").eq("status", "to_check")
   const old = (waiting || []).filter((w: any) => days(w.created_at) >= 2)
-  for (const w of old.filter((w: any) => w.doc_type === "subcontractor_application")) {
-    out.push({ key: `subapp:${w.id}`, project_id: w.guess?.project_id || null, kind: "subcontractor_application", severity: "urgent",
-      title: `Subcontractor application waiting ${days(w.created_at)} days`, detail: `${w.summary || w.file_name} — check it so the payment notice goes out in time.`,
+  for (const w of old.filter((w: any) => w.doc_type === "subcontractor_application" && !w.guess?.project_id)) {
+    out.push({ key: `subapp:${w.id}`, project_id: null, kind: "subcontractor_application", severity: "urgent",
+      title: `Subcontractor application with no job (${days(w.created_at)} days)`, detail: `${w.summary || w.file_name} — say which job it's for in the Inbox, so it reaches Payments.`,
       action_label: "Inbox", action_url: "/inbox" })
   }
+  // Payments: one line per thing to do, not one per application
+  const { data: pays } = await sb.from("payments").select("kind, status, company, claimed, agreed, notice_by, final_date").in("status", ["new", "checked", "approved"]).then((r: any) => r.error ? { data: [] } : r)
+  const iso = now.toISOString().slice(0, 10)
+  const payLine = (list: any[], key: string, what: (n: number) => string, by: (p: any) => string | null, label: string) => {
+    if (!list.length) return
+    const dated = list.filter(by).sort((a, b) => String(by(a)).localeCompare(String(by(b))))
+    const late = dated.filter(p => by(p)! < iso).length, first = dated[0] ? by(dated[0])! : null
+    const soon = first && days(now, first) <= 5
+    out.push({ key, kind: "payments", severity: late || (first && days(now, first) <= 1) ? "urgent" : soon ? "soon" : "info", title: what(list.length),
+      detail: `${late ? `${late} past ${late === 1 ? "its" : "their"} date. ` : ""}${dated.slice(0, 4).map(p => `${p.company}${p.agreed ?? p.claimed ? ` £${Number(p.agreed ?? p.claimed).toLocaleString("en-GB", { maximumFractionDigits: 0 })}` : ""} (${fmt(by(p)!)})`).join(", ")}${list.length > 4 ? ` and ${list.length - 4} more` : ""}.`,
+      action_label: label, action_url: "/payments", due_date: first })
+  }
+  const P = (pays || []) as any[]
+  payLine(P.filter(p => p.kind === "pay" && p.status === "new"), "pay_check", n => `${n} subcontractor application${n === 1 ? "" : "s"} to check`, p => p.notice_by, "Payments")
+  payLine(P.filter(p => p.kind === "pay" && p.status === "checked"), "pay_approve", n => `${n} payment${n === 1 ? "" : "s"} to approve`, p => p.notice_by, "Payments")
+  payLine(P.filter(p => p.kind === "pay" && p.status === "approved"), "pay_pay", n => `${n} approved payment${n === 1 ? "" : "s"} to pay`, p => p.final_date, "Payments")
+  payLine(P.filter(p => p.kind === "invoice" && p.status === "new"), "pay_invoice", n => `${n} client payment notice${n === 1 ? "" : "s"} to invoice`, p => p.notice_by, "Payments")
+
+  // Drawings newer here than in the Design portal: the design team should upload them
+  const { data: dc } = await sb.from("design_checks").select("project_id, newer").then((r: any) => r.error ? { data: [] } : r)
+  for (const c of (dc || []) as any[]) {
+    const names = [...new Set((c.newer || []).map((n: any) => String(n.file).replace(/\s*\[bound\]|\s*\(\d+\)|\.[a-z0-9]+$/gi, "")))] as string[]
+    const job = jobs.find((p: any) => p.id === c.project_id)
+    if (names.length && job) out.push({ key: `design_behind:${c.project_id}`, project_id: c.project_id, kind: "design", severity: "soon",
+      title: `Design portal is behind on ${names.length} drawing${names.length === 1 ? "" : "s"} — ${job.project_name}`,
+      detail: `The CRM has a newer revision than the portal. Upload to the portal: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ` and ${names.length - 8} more` : ""}.`,
+      action_label: "Open the job", action_url: `/projects/${c.project_id}?tab=drawings` })
+  }
+
+  // Companies the CRM added from a quote, until their details are complete
+  const blank = (v: unknown) => !String(v ?? "").trim() || /^to confirm$/i.test(String(v).trim())
+  const added = "Added by the CRM from the quote%"
+  const [{ data: ns }, { data: nv }] = await Promise.all([
+    sb.from("subcontractors").select("id, company_name, contact_name, email, phone, address, postcode, vat_number, cis_number").like("notes", added),
+    sb.from("suppliers").select("id, company_name, contact_name, email, phone, address, postcode, payment_terms").like("notes", added)])
+  const base = (c: any) => blank(c.contact_name) || blank(c.email) || blank(c.phone) || blank(c.address) || blank(c.postcode)
+  const inc = [["subcontractors", "subcontractor", ((ns || []) as any[]).filter(c => base(c) || blank(c.vat_number) || blank(c.cis_number))], ["suppliers", "supplier", ((nv || []) as any[]).filter(c => base(c) || blank(c.payment_terms))]] as [string, string, any[]][]
+  for (const [path, word, list] of inc) if (list.length) out.push({ key: `company_details:${path}`, kind: "company_details", severity: "info",
+    title: `${list.length} new ${word}${list.length === 1 ? "" : "s"} with details missing`, detail: `Added from their quotes: ${list.slice(0, 6).map(c => c.company_name).join(", ")}${list.length > 6 ? ` and ${list.length - 6} more` : ""}. Complete them before ordering.`,
+    action_label: word === "supplier" ? "Suppliers" : "Subcontractors", action_url: `/${path}` })
   // 12. Job details the CRM read from emails that wait for a person (money, awards, client, new firms)
   const { data: fills } = await sb.from("job_fills").select("project_id").eq("status", "pending").then((r: any) => r.error ? { data: [] } : r)
   const fillCount = new Map<string, number>()

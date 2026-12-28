@@ -1,3 +1,4 @@
+import { addedByAgent, missingDetails } from '../lib/companyDetails'
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { formatCurrency, avatarColor, initials, sortBy } from '../lib/utils'
@@ -162,6 +163,7 @@ export default function Suppliers() {
                       <Avatar name={s.company_name} />
                       <div>
                         <div style={{ fontWeight: 500 }}>{s.company_name}</div>
+                        {addedByAgent(s) && missingDetails(s, 'supplier').length > 0 && <span className="pill pill-amber" style={{ fontSize: 11 }} title={'Missing: ' + missingDetails(s, 'supplier').join(', ')}>Details missing</span>}
                         {s.website && <div style={{ fontSize: 12, color: 'var(--blue)' }}>{s.website.replace('https://','').replace('http://','')}</div>}
                       </div>
                     </div>
@@ -225,6 +227,10 @@ export default function Suppliers() {
                   <div key={k}><span style={{ color: 'var(--text3)', marginRight: 6 }}>{k}:</span><span style={{ color: k === 'Email' || k === 'Website' ? 'var(--blue)' : 'inherit' }}>{v}</span></div>
                 ))}
               </div>
+
+              {addedByAgent(viewing) && missingDetails(viewing, 'supplier').length > 0 && (
+                <div className="need-details"><b>Complete before ordering.</b> Missing: {missingDetails(viewing, 'supplier').join(', ')}.</div>
+              )}
 
               {/* Account Details */}
               <div style={{ height: 1, background: 'var(--border)', margin: '0 0 16px' }} />

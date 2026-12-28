@@ -1346,10 +1346,11 @@ async function makeCompany(want: { kind: "subcontractor" | "supplier"; name: str
 }
 // The trade a quote belongs under, in plain words, so three drainage quotes share one request
 const TRADE_GROUPS: [RegExp, string][] = [
-  [/survey|inspection|assessment/i, "Surveys"], [/stair/i, "Stairs"], [/architect/i, "Architects"], [/\bmep\b|m&e|\bm and e\b/i, "MEP Design"], [/structural (engineer|design|calc)|civil (engineer|(&|and) struct)/i, "Structural & Civil Engineering"],
-  [/scaffold|mast climb/i, "Scaffolding"], [/balcon|balustrad|railing|handrail/i, "Balconies & Balustrades"], [/deck(ing)?\b(?!.*metal)/i, "Decking"],
+  [/survey|inspection|assessment/i, "Surveys"], [/stair/i, "Stairs"], [/waterproof|membrane|tanking|damp.?proof/i, "Waterproofing"], [/fenc(e|ing)|\bgates?\b/i, "Fencing & Gates"],
+  [/(metal|steel|floor|roof|composite|lewis)[^,;/]*\bdeck/i, "Metal Decking"], [/architect/i, "Architects"], [/\bmep\b|m&e|\bm and e\b/i, "MEP Design"], [/structural (engineer|design|calc)|civil (engineer|(&|and) struct)/i, "Structural & Civil Engineering"],
+  [/scaffold|mast climb/i, "Scaffolding"], [/decking/i, "Decking"], [/balcon|balustrad|railing|handrail/i, "Balconies & Balustrades"],
   [/drain|gulley|grating|channel|manhole|sewer/i, "Drainage"], [/landscap|planting|turf|topsoil|lawn/i, "Landscaping"], [/kerb|paving|slab|setts/i, "Paving & Kerbs"],
-  [/fenc(e|ing)|\bgates?\b/i, "Fencing & Gates"], [/window|glazing|curtain wall/i, "Windows & Glazing"], [/door|ironmongery/i, "Doors & Ironmongery"], [/roof/i, "Roofing"],
+  [/window|glazing|curtain wall/i, "Windows & Glazing"], [/door|ironmongery/i, "Doors & Ironmongery"], [/\broof/i, "Roofing"],
   [/insulat/i, "Insulation"], [/brick|block(s|work)?\b|masonry|mortar/i, "Brick & Block"], [/concrete|screed|aggregate|\bsand\b|ballast/i, "Concrete, Screed & Aggregates"],
   [/timber|glulam|joist|plywood|osb/i, "Timber"], [/kitchen/i, "Kitchens"], [/til(es|ing)|floor(ing)?\b|carpet|vinyl/i, "Flooring & Tiling"], [/plaster|dry ?lin/i, "Drylining & Plastering"],
   [/steel|metalwork|fabricat|metal sheet/i, "Steelwork & Metalwork"], [/cladd|render/i, "Cladding & Render"], [/lift|elevator/i, "Lifts"], [/sprinkler/i, "Sprinklers"], [/fire/i, "Fire Protection"],
@@ -1358,16 +1359,24 @@ const TRADE_GROUPS: [RegExp, string][] = [
   [/paint|decorat/i, "Decorating"], [/test/i, "Testing"], [/building materials?|materials? supply|general materials?|sundries|merchant/i, "Building Materials"],
 ]
 const tradeGroup = (t: unknown) => { const s = String(t || ""); return TRADE_GROUPS.find(([re]) => re.test(s))?.[1] || null }
-const TRADE_FILL = new Set(["supply", "supplies", "install", "installation", "materials", "material", "quote", "quotes", "quotation", "package", "works", "work", "and", "for", "the", "with", "fit", "products", "equipment", "system", "systems", "services", "report", "all"])
+const TRADE_FILL = new Set(["supply", "supplies", "install", "installation", "materials", "material", "quote", "quotes", "quotation", "package", "works", "work", "and", "for", "the", "with", "fit", "products", "equipment", "system", "systems", "services", "report", "all", "metal", "general", "various", "site", "main", "building"])
+// Groups where one request per job is the norm, whatever words it was given
+const ONE_REQUEST = new Set(["Metal Decking", "Lifts", "Sprinklers", "Scaffolding", "Kitchens", "Laundry Equipment", "Nurse Call", "Landscaping", "Waterproofing"])
+// The reader's own pick has to be about the same trade
+const sameTrade = (title: unknown, trade: unknown) => {
+  const a = tradeGroup(title), b = tradeGroup(trade)
+  if (a && b) return a === b
+  const x = tradeWords(title); return [...tradeWords(trade)].some(w => x.has(w))
+}
 const tradeWords = (t: unknown) => new Set(String(t || "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !TRADE_FILL.has(w)).map(w => w.replace(/(ings|ing|ies|es|s)$/, "")))
 function matchRequest(requests: any[], projectId: string, trade: unknown): { id: string } | "unsure" | null {
   const w = tradeWords(trade), group = tradeGroup(trade), mine = requests.filter((t: any) => t.project_id === projectId)
   const scored = mine.filter((t: any) => { const tg = tradeGroup(t.title); return !tg || !group || tg === group }).map((t: any) => {   // drainage pipes don't go under a drainage survey
     const tw = tradeWords(t.title); const hit = [...w].filter(x => tw.has(x)).length
-    return { t, s: Math.max(w.size && tw.size ? hit / Math.min(w.size, tw.size) : 0, group && t.title === group ? 1 : 0) }
+    return { t, s: Math.max(w.size && tw.size ? hit / Math.min(w.size, tw.size) : 0, group && (String(t.title).trim().toLowerCase() === group.toLowerCase() || (ONE_REQUEST.has(group) && tradeGroup(t.title) === group)) ? 1 : 0) }
   }).filter(x => x.s >= 0.99).sort((a, b) => b.s - a.s)
   if (!scored.length) return null
-  const named = scored.filter(x => x.t.title === group)
+  const named = scored.filter(x => String(x.t.title).trim().toLowerCase() === group?.toLowerCase())
   if (named.length === 1) return named[0].t
   return scored.length === 1 ? scored[0].t : "unsure"
 }
@@ -1591,7 +1600,7 @@ async function planFor(g: any, item: any, ctx: any, threshold: number): Promise<
     if (!known && (!name || isUs(name))) return { status: "to_check", reason: "Couldn't tell who sent the quote" }
     if (!sure(vc) && !(known && sameCo(known.company_name, name) && vc >= 0.6)) return { status: "to_check", reason: `Probably from ${known?.company_name || name} — please confirm` }
     const trade = g.quote?.trade || null
-    let req: any = ctx.requests.find((t: any) => t.id === g.quote?.request_id && t.project_id === project.id)
+    let req: any = ctx.requests.find((t: any) => t.id === g.quote?.request_id && t.project_id === project.id && (!trade || sameTrade(t.title, trade)))
     if (!req) {
       const m = matchRequest(ctx.requests, project.id, trade)
       if (m === "unsure") return { status: "to_check", reason: `More than one quote request could fit ${trade} on ${project.project_name} — pick one` }

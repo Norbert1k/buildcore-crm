@@ -1,3 +1,4 @@
+import { addedByAgent, missingDetails } from '../lib/companyDetails'
 import { useEffect, useState } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
@@ -345,6 +346,7 @@ function AllSubcontractorsTab({ designTeam }) {
                         <div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                             <div style={{ fontWeight: 500 }}>{s.company_name}</div>
+                            {addedByAgent(s) && missingDetails(s, 'subcontractor').length > 0 && <span className="pill pill-amber" style={{ fontSize: 11 }} title={'Missing: ' + missingDetails(s, 'subcontractor').join(', ')}>Details missing</span>}
                             {s.blacklisted && (
                               <span style={{ fontSize: 10, fontWeight: 700, background: '#c00', color: 'white', borderRadius: 3, padding: '2px 6px', letterSpacing: '0.05em' }}>
                                 ⛔ BLACKLISTED
