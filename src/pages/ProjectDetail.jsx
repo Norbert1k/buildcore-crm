@@ -8,6 +8,7 @@ import { useAuth } from '../lib/auth'
 import { useNav } from '../lib/access'
 import ProjectModal from '../components/ProjectModal'
 import EAModal from '../components/EAModal'
+import FilingRecord from '../components/FilingRecord'
 import { ContactPicker, loadEAContacts, peopleFor } from '../components/EAContacts'
 // Tabs load when first opened, not with the page (the project page used to
 // download every tab and editor up front).
@@ -1449,6 +1450,7 @@ export default function ProjectDetail() {
         <div>
           {/* Project Documentation folder system */}
           <ProjectDocumentation projectId={id} projectName={project?.project_name} projectStatus={project?.status} />
+          <FilingRecord projectId={id} projectName={project?.project_name} />
         </div>
       )}
 
@@ -1701,7 +1703,8 @@ export default function ProjectDetail() {
       {activeTab === 'hs' && can('view_hs_handover') && project?.status !== 'tender' && (
         project.division === 'fitout'
           ? <FitOutHandover projectId={id} projectName={project?.project_name} />
-          : <HandoverFile projectId={id} project={project} />
+          : <><HandoverFile projectId={id} project={project} />
+              <FilingRecord projectId={id} projectName={project?.project_name} area="handover" /></>
       )}
 
       {showEdit && <ProjectModal project={project} onClose={() => setShowEdit(false)} onSaved={() => { setShowEdit(false); load() }} />}
