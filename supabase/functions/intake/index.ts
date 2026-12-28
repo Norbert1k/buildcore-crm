@@ -1866,10 +1866,12 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
     if (!taskId && d.new_request_title) { taskId = await ensureRequest(p.id, String(d.new_request_title), actorId, !!d.auto_request); if (d.auto_request) out.new_request = d.new_request_title }
     if (!taskId) throw new Error("Pick a quote request")
     // The same quote sent twice (same firm, reference and price) isn't listed twice
-    if (!actorId && g.quote?.reference && (d.subcontractor_id || d.supplier_id)) {
+    if (!actorId && (d.subcontractor_id || d.supplier_id)) {
       const { data: same } = await sb.from("task_quotes").select("id, amount, notes").eq("task_id", taskId).eq(d.subcontractor_id ? "subcontractor_id" : "supplier_id", d.subcontractor_id || d.supplier_id).limit(50)
       const amt = num(g.quote?.amount), net = amt == null ? null : (g.quote?.vat === "gross" ? amt / 1.2 : amt)
-      if ((same || []).some((q: any) => String(q.notes || "").startsWith(`Ref ${g.quote.reference} `) && (net == null || q.amount == null || Math.abs(Number(q.amount) - net) < 1)))
+      const ref = g.quote?.reference || null, close = (q: any) => net != null && q.amount != null && Math.abs(Number(q.amount) - net) < 1
+      // Same reference and price — or, when neither has a reference, exactly the same price
+      if ((same || []).some((q: any) => ref ? String(q.notes || "").startsWith(`Ref ${ref} `) && (net == null || q.amount == null || close(q)) : !/^Ref /.test(String(q.notes || "")) && close(q)))
         return { status: "duplicate", filed_to: { ...out, project_id: p.id, task_id: taskId, label: "This quote is already listed" } }
     }
     const path = `${taskId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${extOf(item.file_name) || "pdf"}`
