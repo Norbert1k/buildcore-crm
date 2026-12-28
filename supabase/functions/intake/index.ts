@@ -1378,9 +1378,9 @@ async function completeCompanies(max = 6) {
       if (!["contact_name", "email", "phone", "address", "postcode"].some(k => empty(c[k]))) continue
       const { data: qs } = await sb.from("task_quotes").select("id").eq(table === "suppliers" ? "supplier_id" : "subcontractor_id", c.id).order("created_at", { ascending: false }).limit(20)
       const ids = (qs || []).map((q: any) => q.id)
-      if (!ids.length) continue
-      const { data: items } = await sb.from("intake_items").select("*").in("filed_to->>quote_id", ids).limit(20)
-      const item = (items || []).find((i: any) => !i.guess?._details_read)
+      const { data: a } = ids.length ? await sb.from("intake_items").select("*").in("filed_to->>quote_id", ids).limit(20) : { data: [] }
+      const { data: b } = await sb.from("intake_items").select("*").eq("filed_to->added_company->>id", c.id).limit(3)
+      const item = [...(a || []), ...(b || [])].find((i: any) => !i.guess?._details_read)
       if (!item) continue
       looked++
       const d = await readCompany(item)
@@ -2418,6 +2418,12 @@ async function settle(dry: boolean, max: number) {
     const g = { ...item.guess, _settled_at: new Date().toISOString() }
     const now = new Date().toISOString()
     try {
+      // A drawing already asked about once: look again only if the portal has it now (that part is free)
+      if (item.doc_type === "drawing" && item.guess._settled_at && !dry) {
+        const ix = await designIndex(g.project_id)
+        const v = ix ? dJudge(ix, { name: item.file_name, size: item.file_size, number: g.drawing?.number, revision: g.drawing?.revision }) : null
+        if (!(v?.is === "older" || (v?.is === "same" && ix!.held?.has(v.hit!.file_id)))) { await sb.from("intake_items").update({ guess: g }).eq("id", item.id).eq("status", "to_check"); n.waiting++; continue }
+      }
       const plan: Plan = await planFor(g, item, ctx, threshold)
       if (dry || st?.trial !== false) { res.push({ file: cleanName(item.file_name).slice(0, 80), was: String(item.reason || "").slice(0, 70), now: plan.status, why: plan.reason?.slice(0, 160), firm: g.vendor?.name, trade: g.quote?.trade, to: plan.decision?.new_request_title || (plan.decision?.task_id ? "existing: " + ctx.requests.find((t: any) => t.id === plan.decision.task_id)?.title : null) || plan.decision?.path_label || plan.filed_to?.label, co: plan.decision?.new_company?.name }); n[plan.status === "to_check" ? "waiting" : plan.status] = (n[plan.status === "to_check" ? "waiting" : plan.status] || 0) + 1; continue }
       if (plan.status === "filed") {
