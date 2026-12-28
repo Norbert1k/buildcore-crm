@@ -1293,7 +1293,7 @@ async function makeCompany(want: { kind: "subcontractor" | "supplier"; name: str
 }
 // The trade a quote belongs under, in plain words, so three drainage quotes share one request
 const TRADE_GROUPS: [RegExp, string][] = [
-  [/survey|inspection|assessment/i, "Surveys"], [/stair/i, "Stairs"], [/architect/i, "Architects"], [/\bmep\b|m&e|\bm and e\b/i, "MEP Design"], [/structural|civil/i, "Structural & Civil Engineering"],
+  [/survey|inspection|assessment/i, "Surveys"], [/stair/i, "Stairs"], [/architect/i, "Architects"], [/\bmep\b|m&e|\bm and e\b/i, "MEP Design"], [/structural (engineer|design|calc)|civil (engineer|(&|and) struct)/i, "Structural & Civil Engineering"],
   [/scaffold|mast climb/i, "Scaffolding"], [/balcon|balustrad|railing|handrail/i, "Balconies & Balustrades"], [/deck(ing)?\b(?!.*metal)/i, "Decking"],
   [/drain|gulley|grating|channel|manhole|sewer/i, "Drainage"], [/landscap|planting|turf|topsoil|lawn/i, "Landscaping"], [/kerb|paving|slab|setts/i, "Paving & Kerbs"],
   [/fenc(e|ing)|\bgates?\b/i, "Fencing & Gates"], [/window|glazing|curtain wall/i, "Windows & Glazing"], [/door|ironmongery/i, "Doors & Ironmongery"], [/roof/i, "Roofing"],
