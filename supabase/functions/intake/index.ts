@@ -1323,6 +1323,10 @@ const PLAIN_CO = new Set(["ltd", "limited", "llp", "plc", "group", "the", "and",
 const coWords = (s: unknown) => new Set(String(s || "").toLowerCase().replace(/&/g, " ").split(/[^a-z0-9]+/).filter(w => w.length >= 2 && !PLAIN_CO.has(w)))
 const sameFirm = (name: unknown, company: unknown) => {
   if (!String(name || "").trim() || sameCo(name, company)) return true
+  // "shiregroup" = Shire Group; "KSA" = Keith Simpson Associates
+  const flat = (x: unknown) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "")
+  const initials = (x: unknown) => String(x || "").replace(/\b(ltd|limited|llp|plc)\b.*/i, "").split(/[^A-Za-z0-9]+/).filter(Boolean).map(w => w[0]).join("").toLowerCase()
+  if (flat(name) === flat(company) || (flat(company).length >= 3 && flat(company) === initials(name)) || (flat(name).length >= 3 && flat(name) === initials(company))) return true
   const a = coWords(name), b = coWords(company)
   return !a.size || !b.size ? normCo(name) === normCo(company) : [...a].some(w => b.has(w))
 }
