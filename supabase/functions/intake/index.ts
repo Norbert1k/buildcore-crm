@@ -1768,6 +1768,12 @@ async function processItem(item: any, ctx: any, system: string, threshold: numbe
       const { data: same } = await sb.from("intake_items").select("id, filed_to").eq("md5", item.md5)
         .eq("status", "filed").neq("id", item.id).limit(1)
       if (same?.length) return upd({ status: "duplicate", reason: "Same file already filed", filed_to: same[0].filed_to })
+      // …or an exact copy is already waiting for a person: one to check is enough (and no second read to pay for).
+      // Kept separate when its Drive folder says it's for a different job.
+      const { data: waiting } = await sb.from("intake_items").select("id, file_name, guess").eq("md5", item.md5)
+        .eq("status", "to_check").neq("id", item.id).order("created_at", { ascending: true }).limit(5)
+      const twin = (waiting || []).find((w: any) => !isUuid(rule.value) || !w.guess?.project_id || w.guess.project_id === rule.value)
+      if (twin) return upd({ status: "duplicate", reason: "Exact copy of a file already waiting in To check", filed_to: { label: `Waiting in To check as ${cleanName(twin.file_name)}`, project_id: twin.guess?.project_id || null } })
     }
 
     const bytes = new Uint8Array(await (await drive(`files/${item.source_file_id}`, { alt: "media" })).arrayBuffer())
