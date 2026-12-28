@@ -38,7 +38,7 @@ const CRON_KEY = Deno.env.get("INTAKE_CRON_KEY") || ""
 const MODEL = Deno.env.get("CLAUDE_MODEL") || "claude-sonnet-5-5"   // set the CLAUDE_MODEL secret to switch every CRM function at once
 // Second look: files the first read left in To check get a stronger model with more to go on
 const REVIEW_MODEL = Deno.env.get("REVIEW_MODEL") || "claude-opus-5-5"
-const REVIEW_DAILY_CAP = Number(Deno.env.get("REVIEW_DAILY_CAP")) || 120   // second looks per day (cost cap)
+const REVIEW_DAILY_CAP = Number(Deno.env.get("REVIEW_DAILY_CAP")) || 40   // second looks per day (cost cap: about 14 cents each)
 // Problems with the Anthropic account or service, not with the file — never counted as a failed read
 const OUTAGE = /Claude (401|402|403|429|500|502|503|529)\b|credit balance|overloaded|rate.?limit/i
 let outage = ""   // set during a run: no more files are started, and an alert is raised
@@ -706,7 +706,7 @@ async function makeFolder(projectId: string, parentKey: string | null, name: str
   const { data: sibs0 } = await q
   const sibs = sibs0 || []
   const bare = (l: string) => String(l).replace(NUM_RE, "").trim().toLowerCase()
-  const same = sibs.find((f: any) => bare(f.label) === name.toLowerCase())
+  const same = sibs.find((f: any) => bare(f.label).replace("superceded", "superseded") === name.toLowerCase())
   if (same) return { key: same.folder_key, label: same.label }
 
   // The style the siblings already use (most common), else "NN. "
@@ -1134,6 +1134,10 @@ function dJudge(ix: DIndex, f: { name: string; size?: unknown; number?: unknown;
   if (c === -1 && i.suit != null && hit.i.suit != null && i.suit > hit.i.suit) return { is: "unknown", hit, rev: i.rev }
   return { is: c === 0 ? "same" : c === -1 ? "older" : c === 1 ? "newer" : "unknown", hit, rev: i.rev }
 }
+// Folders that already hold old drawings (some are spelt "Superceded")
+const OLD_FOLDER = /super[sc]ed|archive|\bold\b/i
+// Sets that record what was agreed or issued at the time: never touched, whatever is newer
+const FROZEN_FOLDER = /contract|tender|planning|as.?built|construction issue|issued/i
 const dMemo = new Map<string, { at: number; ix: DIndex | null }>()
 async function designIndex(projectId: string): Promise<DIndex | null> {
   const m = dMemo.get(projectId)
@@ -1179,19 +1183,22 @@ async function designCheck(only: string | null, dry: boolean) {
     const byKey = new Map(folders.map((f: any) => [f.folder_key, f]))
     const pathOf = (k: string | null) => { const l: string[] = []; for (let f: any = byKey.get(k || ""), n = 0; f && n < 12; f = byKey.get(f.parent_key), n++) { l.unshift(f.label); if (f.parent_key === "drawings") return l } return k === "drawings" ? [] : null }
     const files = await allRows(() => sb.from("project_doc_files").select("id, file_name, file_size, subfolder_key, meta").eq("project_id", p.id).eq("folder_key", "00-project-information").not("subfolder_key", "is", null).order("id"))
-    const old: any[] = [], newer: any[] = []; let same = 0, unsure = 0, absent = 0
+    const old: any[] = [], newer: any[] = []; let same = 0, unsure = 0, absent = 0, kept = 0
     for (const f of files as any[]) {
       const path = pathOf(f.subfolder_key)
-      if (!path || path.some(l => /supersed|archive|\bold\b/i.test(l))) continue
+      if (!path || path.some(l => OLD_FOLDER.test(l))) continue
       const v = dJudge(ix, { name: f.file_name, size: f.file_size, number: f.meta?.drawing?.number, revision: f.meta?.drawing?.revision })
       if (v.is === "same") same++
-      else if (v.is === "older") old.push({ f, v, path })
+      else if (v.is === "older") { if (path.some(l => FROZEN_FOLDER.test(l))) kept++; else old.push({ f, v, path }) }
       else if (v.is === "newer") newer.push({ file: f.file_name, rev: v.rev, portal: v.hit!.name, portal_rev: v.hit!.i.rev })
       else if (v.is === "missing") absent++
       else unsure++
     }
     let moved = 0
+    const misspelt = folders.filter((f: any) => /superceded/i.test(f.label))
     if (!dry) {
+      // One spelling everywhere
+      for (const f of misspelt as any[]) await sb.from("project_doc_folders").update({ label: String(f.label).replace(/superceded/i, "Superseded") }).eq("id", f.id)
       for (const { f, v } of old) {
         if (Date.now() - started > 110_000) break
         const box = await ensureFolder(p.id, f.subfolder_key, "Superseded")
@@ -1199,10 +1206,10 @@ async function designCheck(only: string | null, dry: boolean) {
           meta: { ...(f.meta || {}), superseded: { by: `Design portal: ${v.hit!.name}`, at, from: f.subfolder_key } } }).eq("id", f.id)
         if (!error) moved++
       }
-      await sb.from("design_checks").upsert({ project_id: p.id, checked_at: at, portal_files: rows.filter((r: any) => r.is_current).length, moved, newer, note: `${same} match the portal, ${old.length} older, ${newer.length} newer, ${absent} not in the portal, ${unsure} couldn't be compared` })
+      await sb.from("design_checks").upsert({ project_id: p.id, checked_at: at, portal_files: rows.filter((r: any) => r.is_current).length, moved, newer, note: `${same} match the portal, ${old.length} older, ${newer.length} newer, ${absent} not in the portal, ${unsure} couldn't be compared, ${kept} older ones left in contract / planning sets` })
     }
-    out.push({ job: p.project_name, portal: rows.length, same, older: old.length, moved, newer: newer.length, missing: absent, unsure,
-      ...(dry ? { sample: old.slice(0, 12).map(o => `${o.path.join(" › ")} › ${o.f.file_name} → ${o.v.hit!.name}`) } : {}) })
+    out.push({ job: p.project_name, portal: rows.length, same, older: old.length, moved, newer: newer.length, missing: absent, unsure, kept, misspelt: misspelt.length,
+      ...(dry ? { into: new Set(old.map(o => o.f.subfolder_key)).size, newer_list: newer.map(n => `${n.file} (portal: ${n.portal})`), moves: old.map(o => `${o.path.slice(-3).join(" › ")} › ${o.f.file_name} → ${o.v.hit!.name}`) } : {}) })
   }
   return { ok: true, dry_run: dry, jobs: out }
 }
@@ -1286,7 +1293,7 @@ async function makeCompany(want: { kind: "subcontractor" | "supplier"; name: str
 }
 // The trade a quote belongs under, in plain words, so three drainage quotes share one request
 const TRADE_GROUPS: [RegExp, string][] = [
-  [/survey|inspection|assessment/i, "Surveys"], [/stair/i, "Stairs"],
+  [/survey|inspection|assessment/i, "Surveys"], [/stair/i, "Stairs"], [/architect/i, "Architects"], [/\bmep\b|m&e|\bm and e\b/i, "MEP Design"], [/structural|civil/i, "Structural & Civil Engineering"],
   [/scaffold|mast climb/i, "Scaffolding"], [/balcon|balustrad|railing|handrail/i, "Balconies & Balustrades"], [/deck(ing)?\b(?!.*metal)/i, "Decking"],
   [/drain|gulley|grating|channel|manhole|sewer/i, "Drainage"], [/landscap|planting|turf|topsoil|lawn/i, "Landscaping"], [/kerb|paving|slab|setts/i, "Paving & Kerbs"],
   [/fenc(e|ing)|\bgates?\b/i, "Fencing & Gates"], [/window|glazing|curtain wall/i, "Windows & Glazing"], [/door|ironmongery/i, "Doors & Ironmongery"], [/roof/i, "Roofing"],
@@ -2260,7 +2267,7 @@ async function settle(dry: boolean, max: number) {
     const now = new Date().toISOString()
     try {
       const plan: Plan = await planFor(g, item, ctx, threshold)
-      if (dry || st?.trial !== false) { res.push({ file: cleanName(item.file_name).slice(0, 80), was: String(item.reason || "").slice(0, 70), now: plan.status, why: plan.reason?.slice(0, 160), to: plan.decision?.new_request_title || plan.decision?.path_label || plan.filed_to?.label, co: plan.decision?.new_company?.name }); n[plan.status === "to_check" ? "waiting" : plan.status] = (n[plan.status === "to_check" ? "waiting" : plan.status] || 0) + 1; continue }
+      if (dry || st?.trial !== false) { res.push({ file: cleanName(item.file_name).slice(0, 80), was: String(item.reason || "").slice(0, 70), now: plan.status, why: plan.reason?.slice(0, 160), firm: g.vendor?.name, trade: g.quote?.trade, to: plan.decision?.new_request_title || (plan.decision?.task_id ? "existing: " + ctx.requests.find((t: any) => t.id === plan.decision.task_id)?.title : null) || plan.decision?.path_label || plan.filed_to?.label, co: plan.decision?.new_company?.name }); n[plan.status === "to_check" ? "waiting" : plan.status] = (n[plan.status === "to_check" ? "waiting" : plan.status] || 0) + 1; continue }
       if (plan.status === "filed") {
         item.guess = g
         const r: any = await fileItem(item, plan.decision, null)
