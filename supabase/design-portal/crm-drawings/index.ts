@@ -7,6 +7,8 @@
 //
 //   { action: "list", code }              → { status, project, folders[], files[] }
 //   { action: "file_url", code, file_id } → { status, url, kind, name }
+//   { action: "register", code }          → { status, project, rows[] }   every version with the number and
+//        revision read from its title block — the CRM checks its own copies against this
 //   { action: "upload_prepare", code, email, folder_id, files: [{ name, size }] }
 //        → { status, project, folder, items: [{ name, plan, file_id, version_no, path, upload_url, existing? }] }
 //   { action: "upload_commit", code, email, folder_id, items: [{ name, size, file_id, version_no, path, plan }] }
@@ -160,6 +162,33 @@ Deno.serve(async (req) => {
       }
       for (const r of rows) delete r._path;
       return json({ status: "ok", project: { code: project.code, name: project.name }, folders: out, files: rows });
+    }
+
+    if (action === "register") {
+      const page = async (make: () => any) => { let out: any[] = []; for (let i = 0; i < 40000; i += 1000) { const { data, error } = await make().range(i, i + 999); if (error) throw error; out = out.concat(data || []); if (!data || data.length < 1000) break; } return out; };
+      const [files, versions, reads, folders, buildings] = await Promise.all([
+        page(() => sb.from("files").select("id, name, folder_id").eq("project_id", project.id).order("id")),
+        page(() => sb.from("file_versions").select("id, file_id, version_no, storage_path, size_bytes, is_archived, uploaded_at").eq("project_id", project.id).order("id")),
+        page(() => sb.from("drawing_reads").select("id, file_id, version_no, number, revision, read_at").eq("project_id", project.id).order("id")),
+        page(() => sb.from("folders").select("id, name, riba_stage, building_id, disciplines(name)").eq("project_id", project.id).order("id")),
+        page(() => sb.from("buildings").select("id, name").eq("project_id", project.id).order("id")),
+      ]);
+      const bName = new Map(buildings.map((b: any) => [b.id, b.name]));
+      const where = new Map(folders.map((f: any) => [f.id, [bName.get(f.building_id), f.riba_stage ? `Stage ${f.riba_stage}` : null, f.disciplines?.name, f.name].filter(Boolean).join(" › ")]));
+      const read = new Map<string, any>();
+      for (const r of reads) { const k = `${r.file_id}|${r.version_no}`; if (!read.has(k) || r.read_at > read.get(k).read_at) read.set(k, r); }
+      const byFile = new Map<string, any[]>();
+      for (const v of versions) byFile.set(v.file_id, [...(byFile.get(v.file_id) || []), v]);
+      const rows: any[] = [];
+      for (const f of files) {
+        const vs = (byFile.get(f.id) || []).sort((a: any, b: any) => b.version_no - a.version_no);
+        const cur = vs.find((v: any) => !v.is_archived) || vs[0];
+        for (const v of vs) {
+          const r = read.get(`${f.id}|${v.version_no}`);
+          rows.push({ id: v.id, file_id: f.id, name: v === cur ? f.name : nameFromPath(v.storage_path, f.name), folder: where.get(f.folder_id) || "", number: r?.number || null, revision: r?.revision || null, size: v.size_bytes, current: v === cur, at: v.uploaded_at });
+        }
+      }
+      return json({ status: "ok", project: { code: project.code, name: project.name }, rows });
     }
 
     if (action === "file_url") {

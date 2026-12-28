@@ -1039,7 +1039,296 @@ async function sendFacts(projectId: string, g: any, item: any, trial: boolean) {
 }
 
 // ─── Deciding where it goes ──────────────────────────────────────────────────
-type Plan = { status: "filed" | "to_check" | "ignored"; decision?: any; reason: string }
+// ─── Drawings: the Design portal is the master ───────────────────────────────
+// The design team uploads straight to the Design portal, so every drawing here is
+// checked against it (no AI — the portal has already read the title blocks):
+//   • same revision in the portal   → nothing to file, it's already there
+//   • an older revision             → that folder's "Superseded" sub-folder
+//   • newer than the portal         → filed, and listed for the design team to upload
+// Matched on the drawing number, or on being the very same file (type + exact size).
+// Anything that can't be compared for certain is left where it is.
+const dKey = (s: unknown) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "")
+const dSuit = (s: unknown) => { const m = String(s || "").match(/(?:^|[-_ .(])S(\d)(?=[-_ .)]|$)/i); return m ? Number(m[1]) : null }
+function dRev(r: unknown): string | null {
+  const s = String(r || "").toUpperCase().trim().replace(/^REV(ISION)?\.?\s*/, "").replace(/^S\d[\s._-]+(?=[A-Z0-9])/, "").replace(/[^A-Z0-9]/g, "")
+    .replace(/^([A-Z]{1,2})0+(\d)/, "$1$2").replace(/^0+(\d)/, "$1")
+  return /^([A-Z]{1,2}|[A-Z]\d{1,3}|\d{1,2})$/.test(s) ? s : null
+}
+function dCmp(a: string | null, b: string | null): number | null {
+  if (!a || !b) return null
+  if (a === b) return 0
+  const parts = (s: string): [string, number, number] | null => {
+    let m = s.match(/^([PTC])(\d+)$/); if (m) return ["coded", "PTC".indexOf(m[1]), Number(m[2])]
+    m = s.match(/^([A-Z]{1,2})$/); if (m) return ["letter", s.length, [...s].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0)]
+    m = s.match(/^(\d+)$/); if (m) return ["number", 0, Number(m[1])]
+    return null
+  }
+  const x = parts(a), y = parts(b)
+  if (!x || !y || x[0] !== y[0]) return null
+  return x[1] !== y[1] ? Math.sign(x[1] - y[1]) : Math.sign(x[2] - y[2])
+}
+const D_REV = [/(?:^|[^A-Za-z])rev(?:ision)?[\s._-]*([A-Z]{1,2}\d{0,3}|\d{1,2})(?![A-Za-z0-9])/i, /\drev[\s._-]*([A-Z]{1,2}\d{0,3}|\d{1,2})(?![A-Za-z0-9])/i,
+  /[\s([_-]((?:P|T|C)\d{1,2})[\])]?\s*$/i, /[\s([_-]((?:P|T|C)\d{1,2})(?=[\s._-])/i, /-S\d-([A-Z])(?=[\s._-]|$)/i]
+const D_LISTS = /issue\s*sheet|register|transmittal|drawing\s*list|comparison|schedule of|list of changes/i
+function dFromName(name: string): { number: string | null; rev: string | null } {
+  let b = String(name || "").replace(/^\d{4}-\d\d-\d\d[_ ]\d{3,4}\s*-\s*\S+@\S+\s*-\s*/, "").replace(/\.[a-z0-9]{1,5}$/i, "").trim()
+    .replace(/\s*\(\d+\)$/, "").replace(/\[bound\]/i, "").trim()
+  let r: string | null = null
+  for (const re of D_REV) {
+    const m = b.match(re)
+    if (m && dRev(m[1])) { r = dRev(m[1]); b = (b.slice(0, m.index) + (/^\d/.test(m[0]) ? m[0][0] : "") + " " + b.slice((m.index || 0) + m[0].length)).trim(); break }
+  }
+  b = b.replace(/-S\d(?=[\s._-]|$)/i, "").replace(/([A-Z]*\d[A-Z0-9]*) - (?=[A-Z]{1,3}-?\d)/gi, "$1-")
+  const t = (b.match(/[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+/g) || [])
+    .filter(x => /\d/.test(x) && dKey(x).length >= 6 && !/^\d{1,4}[.-]\d{1,2}[.-]\d{2,4}$/.test(x)).sort((x, y) => y.length - x.length)
+  let n: string | null = t[0] || null
+  if (n && !r) { const m = n.match(/^(.*\d)([PTC]\d{1,2})$/) || n.match(/^(.*\d)([A-Z])$/); if (m) { n = m[1]; r = dRev(m[2]) } }
+  return { number: n, rev: r }
+}
+type DIdent = { keys: string[]; rev: string | null; suit: number | null }
+function dIdent(name: string, number: unknown, revision: unknown): DIdent {
+  if (D_LISTS.test(name)) return { keys: [], rev: null, suit: null }
+  const f = dFromName(name), r = dRev(revision), keys = new Set<string>()
+  let a = dKey(number)
+  if (a.length >= 6 && /\d/.test(a)) {
+    if (r && a.endsWith(r) && /\d[A-Z]$/.test(a) && dKey(f.number) !== a) a = a.slice(0, -r.length)
+    keys.add(a)
+  }
+  if (dKey(f.number).length >= 6) keys.add(dKey(f.number))
+  // The name and the title block disagree about the revision → don't compare
+  return { keys: [...keys], rev: r && f.rev && r !== f.rev ? null : (r || f.rev), suit: dSuit(revision) ?? dSuit(name) }
+}
+type DRow = { id: string; file_id: string; name: string; folder: string | null; number: string | null; revision: string | null; file_size: number | null; is_current: boolean; i: DIdent }
+type DIndex = { rows: DRow[]; best: Map<string, DRow | null> }
+function dIndex(raw: any[]): DIndex {
+  const rows: DRow[] = raw.map(r => ({ ...r, i: dIdent(r.name, r.number, r.revision) }))
+  const m = new Map<string, DRow[]>()
+  for (const r of rows) if (r.is_current) for (const k of r.i.keys) m.set(k, [...(m.get(k) || []), r])
+  const best = new Map<string, DRow | null>()
+  for (const [k, l] of m) {
+    // One number on different drawings (a job number, say) proves nothing
+    if (new Set(l.map(r => dKey(r.number)).filter(Boolean)).size > 1 && new Set(l.map(r => r.i.keys[0])).size > 1) { best.set(k, null); continue }
+    let b = l[0]
+    for (const r of l) if (dCmp(r.i.rev, b.i.rev) === 1 || (!b.i.rev && r.i.rev)) b = r
+    best.set(k, b)
+  }
+  return { rows, best }
+}
+type DVerdict = { is: "same" | "older" | "newer" | "unknown" | "missing"; hit?: DRow; rev?: string | null }
+function dJudge(ix: DIndex, f: { name: string; size?: unknown; number?: unknown; revision?: unknown }): DVerdict {
+  const i = dIdent(f.name, f.number, f.revision), e = extOf(f.name), size = Number(f.size) || 0
+  if (size > 0) {
+    const twins = ix.rows.filter(r => Number(r.file_size) === size && extOf(r.name) === e)
+    const cur = twins.find(r => r.is_current)
+    if (cur) {
+      // The very same file — unless the portal itself also holds a newer revision of it
+      const h = cur.i.keys.map(k => ix.best.get(k)).find(Boolean)
+      return h && dCmp(cur.i.rev, h.i.rev) === -1 && !(cur.i.suit != null && h.i.suit != null && cur.i.suit > h.i.suit) ? { is: "older", hit: h, rev: cur.i.rev } : { is: "same", hit: cur, rev: cur.i.rev }
+    }
+    if (twins.length) { const h = ix.rows.find(r => r.file_id === twins[0].file_id && r.is_current); if (h) return { is: "older", hit: h, rev: twins[0].i.rev } }
+  }
+  const hit = i.keys.map(k => ix.best.get(k)).find(Boolean)
+  if (!hit) return { is: "missing", rev: i.rev }
+  const c = dCmp(i.rev, hit.i.rev)
+  // A lower letter at a later status (S4-A after S3-B) can't be called older
+  if (c === -1 && i.suit != null && hit.i.suit != null && i.suit > hit.i.suit) return { is: "unknown", hit, rev: i.rev }
+  return { is: c === 0 ? "same" : c === -1 ? "older" : c === 1 ? "newer" : "unknown", hit, rev: i.rev }
+}
+const dMemo = new Map<string, { at: number; ix: DIndex | null }>()
+async function designIndex(projectId: string): Promise<DIndex | null> {
+  const m = dMemo.get(projectId)
+  if (m && Date.now() - m.at < 120_000) return m.ix
+  let ix: DIndex | null = null
+  try {
+    const rows = await allRows(() => sb.from("design_register").select("id, file_id, name, folder, number, revision, file_size, is_current").eq("project_id", projectId).order("id"))
+    ix = rows.length ? dIndex(rows) : null
+  } catch { ix = null }
+  dMemo.set(projectId, { at: Date.now(), ix })
+  return ix
+}
+async function designRegister(p: any): Promise<any | null> {
+  const secret = Deno.env.get("DESIGN_DRAWINGS_SECRET"), hand = Deno.env.get("DESIGN_HANDOFF_URL") || ""
+  const url = Deno.env.get("DESIGN_DRAWINGS_URL") || hand.replace(/crm-handoff\/?$/, "crm-drawings")
+  const code = String(p.design_code || p.project_ref || "").trim()
+  if (!secret || !url || !code) return null
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "x-handoff-secret": secret }, body: JSON.stringify({ action: "register", code }), signal: AbortSignal.timeout(40_000) })
+  const d = await r.json().catch(() => ({}))
+  if (d.status === "not_linked") return null
+  if (d.status !== "ok") throw new Error(`Design portal: ${d.message || d.status || r.status}`)
+  return d
+}
+async function designCheck(only: string | null, dry: boolean) {
+  const started = Date.now()
+  const { data: projects } = await sb.from("projects").select("id, project_name, project_ref, design_code").neq("status", "cancelled")
+  const out: any[] = []
+  for (const p of (projects || []) as any[]) {
+    if (only && p.id !== only) continue
+    if (Date.now() - started > 90_000) break
+    let reg: any = null
+    try { reg = await designRegister(p) } catch (e) { out.push({ job: p.project_name, error: String((e as Error).message || e) }); continue }
+    if (!reg) continue
+    const at = new Date().toISOString()
+    // An empty answer never wipes the list we have
+    if (!reg.rows?.length) { out.push({ job: p.project_name, note: "nothing in the portal yet" }); continue }
+    const rows = reg.rows.map((r: any) => ({ id: r.id, project_id: p.id, file_id: r.file_id, name: String(r.name).slice(0, 300), folder: r.folder || null, number: r.number, revision: r.revision, file_size: r.size, is_current: !!r.current, uploaded_at: r.at, synced_at: at }))
+    for (let i = 0; i < rows.length; i += 500) { const { error } = await sb.from("design_register").upsert(rows.slice(i, i + 500)); if (error) throw new Error(error.message) }
+    await sb.from("design_register").delete().eq("project_id", p.id).lt("synced_at", at)   // rows the portal no longer has (this is only our copy of its list)
+    dMemo.delete(p.id)
+    const ix = dIndex(rows)
+    const folders = await allRows(() => sb.from("project_doc_folders").select("id, folder_key, parent_key, label").eq("project_id", p.id).order("id"))
+    const byKey = new Map(folders.map((f: any) => [f.folder_key, f]))
+    const pathOf = (k: string | null) => { const l: string[] = []; for (let f: any = byKey.get(k || ""), n = 0; f && n < 12; f = byKey.get(f.parent_key), n++) { l.unshift(f.label); if (f.parent_key === "drawings") return l } return k === "drawings" ? [] : null }
+    const files = await allRows(() => sb.from("project_doc_files").select("id, file_name, file_size, subfolder_key, meta").eq("project_id", p.id).eq("folder_key", "00-project-information").not("subfolder_key", "is", null).order("id"))
+    const old: any[] = [], newer: any[] = []; let same = 0, unsure = 0, absent = 0
+    for (const f of files as any[]) {
+      const path = pathOf(f.subfolder_key)
+      if (!path || path.some(l => /supersed|archive|\bold\b/i.test(l))) continue
+      const v = dJudge(ix, { name: f.file_name, size: f.file_size, number: f.meta?.drawing?.number, revision: f.meta?.drawing?.revision })
+      if (v.is === "same") same++
+      else if (v.is === "older") old.push({ f, v, path })
+      else if (v.is === "newer") newer.push({ file: f.file_name, rev: v.rev, portal: v.hit!.name, portal_rev: v.hit!.i.rev })
+      else if (v.is === "missing") absent++
+      else unsure++
+    }
+    let moved = 0
+    if (!dry) {
+      for (const { f, v } of old) {
+        if (Date.now() - started > 110_000) break
+        const box = await ensureFolder(p.id, f.subfolder_key, "Superseded")
+        const { error } = await sb.from("project_doc_files").update({ subfolder_key: box.key, client_visible: false,
+          meta: { ...(f.meta || {}), superseded: { by: `Design portal: ${v.hit!.name}`, at, from: f.subfolder_key } } }).eq("id", f.id)
+        if (!error) moved++
+      }
+      await sb.from("design_checks").upsert({ project_id: p.id, checked_at: at, portal_files: rows.filter((r: any) => r.is_current).length, moved, newer, note: `${same} match the portal, ${old.length} older, ${newer.length} newer, ${absent} not in the portal, ${unsure} couldn't be compared` })
+    }
+    out.push({ job: p.project_name, portal: rows.length, same, older: old.length, moved, newer: newer.length, missing: absent, unsure,
+      ...(dry ? { sample: old.slice(0, 12).map(o => `${o.path.join(" › ")} › ${o.f.file_name} → ${o.v.hit!.name}`) } : {}) })
+  }
+  return { ok: true, dry_run: dry, jobs: out }
+}
+
+// ─── New companies and quote requests ────────────────────────────────────────
+// A quote from a firm that isn't in the CRM yet adds the firm (never approved: a
+// person does that), with every detail the quote itself gives. What's still
+// missing is listed in Needs attention until someone completes it. A quote with no
+// request to sit under opens one for that trade, so prices line up side by side.
+const COMPANY_MODEL = Deno.env.get("COMPANY_MODEL") || "claude-haiku-5-5"
+const FREE_MAIL = /^(gmail|googlemail|hotmail|outlook|live|yahoo|icloud|me|aol|btinternet|sky|virginmedia|mail|protonmail|cltd)\./i
+const domainOf = (e: unknown) => { const m = String(e || "").toLowerCase().trim().match(/@([a-z0-9.-]+\.[a-z]{2,})$/); return m && !FREE_MAIL.test(m[1]) ? m[1] : null }
+const normCo = (s: unknown) => String(s || "").toLowerCase().replace(/&/g, " and ").replace(/\([^)]*\)/g, " ")
+  .replace(/\b(ltd|limited|llp|plc|uk|group|the|co|company|services)\b/g, " ").replace(/[^a-z0-9]+/g, " ").trim()
+const sameCo = (a: unknown, b: unknown) => {
+  const x = normCo(a), y = normCo(b)
+  if (!x || !y) return false
+  if (x === y) return true
+  const [s, l] = x.length < y.length ? [x, y] : [y, x]
+  return s.length >= 6 && l.startsWith(s + " ")
+}
+const coName = (s: unknown) => String(s || "").replace(/\s*[(–—|].*$/, "").replace(/\s+/g, " ").trim().slice(0, 120)
+const isUs = (s: unknown) => /city construction|\bcltd\b|\bccg\b/i.test(String(s || ""))
+let companyChain: Promise<unknown> = Promise.resolve()
+function ensureCompany(want: { kind: "subcontractor" | "supplier"; name: string; trade: string | null }, item: any, g: any) {
+  const run = companyChain.then(() => makeCompany(want, item, g), () => makeCompany(want, item, g))
+  companyChain = run.catch(() => null)
+  return run as Promise<{ kind: "subcontractor" | "supplier"; id: string; name: string; added: boolean }>
+}
+async function readCompany(item: any): Promise<any> {
+  try {
+    const bytes = await fileBytes(item)
+    if (!bytes) return {}
+    const parts = await contentFor(item.file_name, item.mime_type || "", bytes, bytes.length > 3_000_000)
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST", headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ model: COMPANY_MODEL, max_tokens: 700, messages: [{ role: "user", content: [...parts, { type: "text", text:
+        `This is a quotation sent TO City Construction Group (CCG / CLTD). From its letterhead, footer or signature, give the details of the company that SENT it. Copy exactly what is printed; null for anything not printed. Never give City Construction Group's own details, a site address or a delivery address, and never give bank details.\nJSON only: {"company_name":..,"contact_name":..,"contact_role":..,"email":..,"phone":..,"address":"street lines","city":..,"postcode":..,"website":..,"vat_number":..,"company_number":..,"payment_terms":..}` }] }] }),
+    })
+    if (!r.ok) return {}
+    const d = await r.json(); tally(d.usage)
+    const m = (d.content || []).map((c: any) => c.text || "").join("").match(/\{[\s\S]*\}/)
+    const o = m ? JSON.parse(m[0]) : {}
+    for (const k of Object.keys(o)) if (typeof o[k] !== "string" || !o[k].trim() || /^(null|n\/a|none|unknown)$/i.test(o[k].trim())) o[k] = null; else o[k] = o[k].trim().slice(0, 200)
+    // Our own details on the quote (the addressee) aren't theirs
+    if (/@cltd\.co\.uk/i.test(o.email || "")) o.email = null
+    if (/E14\s*5AA|DA14\s*6DW/i.test(o.postcode || "")) o.postcode = o.address = o.city = null
+    if (isUs(o.company_name)) return {}
+    return o
+  } catch { return {} }
+}
+async function makeCompany(want: { kind: "subcontractor" | "supplier"; name: string; trade: string | null }, item: any, g: any) {
+  const [subs, sups] = await Promise.all([
+    allRows(() => sb.from("subcontractors").select("id, company_name, email").order("id")), allRows(() => sb.from("suppliers").select("id, company_name, email").order("id"))])
+  const lists = want.kind === "subcontractor" ? [["subcontractor", subs], ["supplier", sups]] : [["supplier", sups], ["subcontractor", subs]]
+  const find = (name: string, email?: string | null) => {
+    for (const [kind, l] of lists as any[]) { const hit = l.find((c: any) => sameCo(c.company_name, name)); if (hit) return { kind, id: hit.id, name: hit.company_name, added: false } }
+    const dom = domainOf(email)
+    if (dom) for (const [kind, l] of lists as any[]) { const hit = l.find((c: any) => domainOf(c.email) === dom); if (hit) return { kind, id: hit.id, name: hit.company_name, added: false } }
+    return null
+  }
+  const party = (g.parties || []).find((p: any) => sameCo(p?.company, want.name)) || {}
+  const first = find(want.name, party.email)
+  if (first) return first as any
+  const c = await readCompany(item)
+  const email = c.email || party.email || null
+  const again = find(c.company_name || want.name, email)
+  if (again) return again as any
+  // The name on the quote, unless the reader picked up a different firm
+  const name = c.company_name && (sameCo(c.company_name, want.name) || sameCo(want.name, c.company_name)) ? c.company_name : want.name
+  const note = `Added by the CRM from the quote "${cleanName(item.file_name)}" on ${new Date().toLocaleDateString("en-GB")}. Not approved yet — check the details before ordering.`
+    + (c.company_number ? ` Company number ${c.company_number}.` : "")
+  const base: any = { company_name: name, email, phone: c.phone || party.phone || null, address: c.address || null, city: c.city || null, postcode: c.postcode || null, website: c.website || null, status: "active", approved: false }
+  const trade = coName(want.trade) || null
+  const row = want.kind === "subcontractor"
+    ? { ...base, contact_name: c.contact_name || party.contact_name || "To confirm", contact_role: c.contact_role || party.job_title || null, trade: trade || "Other", category: "subcontractor", vat_number: c.vat_number || null, notes: note }
+    : { ...base, contact_name: c.contact_name || party.contact_name || null, category: trade || "General", payment_terms: c.payment_terms || null, notes: note + (c.vat_number ? ` VAT number ${c.vat_number}.` : "") }
+  const { data, error } = await sb.from(want.kind === "subcontractor" ? "subcontractors" : "suppliers").insert(row).select("id").single()
+  if (error) throw new Error(`Couldn't add ${name}: ${error.message}`)
+  return { kind: want.kind, id: data.id, name, added: true }
+}
+// The trade a quote belongs under, in plain words, so three drainage quotes share one request
+const TRADE_GROUPS: [RegExp, string][] = [
+  [/survey|inspection|assessment/i, "Surveys"], [/stair/i, "Stairs"],
+  [/scaffold|mast climb/i, "Scaffolding"], [/balcon|balustrad|railing|handrail/i, "Balconies & Balustrades"], [/deck(ing)?\b(?!.*metal)/i, "Decking"],
+  [/drain|gulley|grating|channel|manhole|sewer/i, "Drainage"], [/landscap|planting|turf|topsoil|lawn/i, "Landscaping"], [/kerb|paving|slab|setts/i, "Paving & Kerbs"],
+  [/fenc(e|ing)|\bgates?\b/i, "Fencing & Gates"], [/window|glazing|curtain wall/i, "Windows & Glazing"], [/door|ironmongery/i, "Doors & Ironmongery"], [/roof/i, "Roofing"],
+  [/insulat/i, "Insulation"], [/brick|block(s|work)?\b|masonry|mortar/i, "Brick & Block"], [/concrete|screed|aggregate|\bsand\b|ballast/i, "Concrete, Screed & Aggregates"],
+  [/timber|glulam|joist|plywood|osb/i, "Timber"], [/kitchen/i, "Kitchens"], [/til(es|ing)|floor(ing)?\b|carpet|vinyl/i, "Flooring & Tiling"], [/plaster|dry ?lin/i, "Drylining & Plastering"],
+  [/steel|metalwork|fabricat|metal sheet/i, "Steelwork & Metalwork"], [/cladd|render/i, "Cladding & Render"], [/lift|elevator/i, "Lifts"], [/sprinkler/i, "Sprinklers"], [/fire/i, "Fire Protection"],
+  [/nurse ?call/i, "Nurse Call"], [/laundry/i, "Laundry Equipment"], [/sanitary|bathroom/i, "Sanitaryware"], [/plumb|heating|heat pump|hvac|ventilat|air ?con|mechanical/i, "Mechanical & Plumbing"],
+  [/electric|lighting|cable|solar/i, "Electrical"], [/skip|waste|muck/i, "Skips & Waste"], [/hire|plant\b|excavator|telehandler|cabin|welfare|accommodation/i, "Plant & Site Hire"],
+  [/paint|decorat/i, "Decorating"], [/test/i, "Testing"], [/building materials?|materials? supply|general materials?|sundries|merchant/i, "Building Materials"],
+]
+const tradeGroup = (t: unknown) => { const s = String(t || ""); return TRADE_GROUPS.find(([re]) => re.test(s))?.[1] || null }
+const TRADE_FILL = new Set(["supply", "supplies", "install", "installation", "materials", "material", "quote", "quotes", "quotation", "package", "works", "work", "and", "for", "the", "with", "fit", "products", "equipment", "system", "systems", "services", "report", "all"])
+const tradeWords = (t: unknown) => new Set(String(t || "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !TRADE_FILL.has(w)).map(w => w.replace(/(ings|ing|ies|es|s)$/, "")))
+function matchRequest(requests: any[], projectId: string, trade: unknown): { id: string } | "unsure" | null {
+  const w = tradeWords(trade), group = tradeGroup(trade), mine = requests.filter((t: any) => t.project_id === projectId)
+  const scored = mine.filter((t: any) => { const tg = tradeGroup(t.title); return !tg || !group || tg === group }).map((t: any) => {   // drainage pipes don't go under a drainage survey
+    const tw = tradeWords(t.title); const hit = [...w].filter(x => tw.has(x)).length
+    return { t, s: Math.max(w.size && tw.size ? hit / Math.min(w.size, tw.size) : 0, group && t.title === group ? 1 : 0) }
+  }).filter(x => x.s >= 0.99).sort((a, b) => b.s - a.s)
+  if (!scored.length) return null
+  const named = scored.filter(x => x.t.title === group)
+  if (named.length === 1) return named[0].t
+  return scored.length === 1 ? scored[0].t : "unsure"
+}
+const requestTitle = (trade: unknown) => tradeGroup(trade) || (coName(trade).replace(/^./, c => c.toUpperCase()).slice(0, 80) || null)
+let requestChain: Promise<unknown> = Promise.resolve()
+function ensureRequest(projectId: string, title: string, actorId: string | null, auto: boolean) {
+  const make = async () => {
+    if (auto) {
+      const { data: have } = await sb.from("tasks").select("id").eq("project_id", projectId).eq("is_quote", true).neq("status", "closed").ilike("title", title.replace(/[%_]/g, "\\$&")).limit(1)
+      if (have?.length) return have[0].id as string
+    }
+    const { data: t, error } = await sb.from("tasks").insert({ project_id: projectId, title: title.slice(0, 200), status: "active", priority: "medium", is_quote: true, created_by: actorId,
+      description: auto ? "Opened by the CRM for an emailed quote with no request" : "Created from an emailed quote (Inbox)" }).select("id").single()
+    if (error) throw new Error("Couldn't create the quote request: " + error.message)
+    return t.id as string
+  }
+  const run = requestChain.then(make, make); requestChain = run.catch(() => null)
+  return run as Promise<string>
+}
+
+type Plan = { status: "filed" | "to_check" | "ignored" | "duplicate"; decision?: any; reason: string; filed_to?: any }
 
 // Which month / number a progress report is (PPR-2026-11, or the month the reader saw)
 function reportRef(g: any, item: any) {
@@ -1135,6 +1424,17 @@ async function planFor(g: any, item: any, ctx: any, threshold: number): Promise<
       }
     }
     const base = dest.subfolder_key || dest.folder_key
+    // Drawings: the Design portal is the master — same revision there, nothing to file; older → Superseded
+    if (type === "drawing") {
+      const ix = await designIndex(project.id)
+      const v = ix ? dJudge(ix, { name: item.file_name, size: item.file_size, number: g.drawing?.number, revision: g.drawing?.revision }) : null
+      if (v?.is === "same") return { status: "duplicate", reason: `Already in the Design portal as ${v.hit!.name}`, filed_to: { target: "design_portal", project_id: project.id, label: `Design portal › ${v.hit!.folder ? v.hit!.folder + " › " : ""}${v.hit!.name}` } }
+      if (v?.is === "older") {
+        decision.subfolder_key = "drawings"; decision.new_folder = { parent_key: "drawings", name: "Superseded" }
+        decision.path_label = `${project.project_name} › 01. Drawings › Superseded`
+        return { status: "filed", decision, reason: `Older revision — the Design portal has ${v.hit!.name}` }
+      }
+    }
     if (PLACE_IN.has(base)) {
       const place = await choosePlace(project.id, base, item, g)
       if (place.new_folder) { decision.subfolder_key = dest.subfolder_key; decision.new_folder = place.new_folder }
@@ -1172,6 +1472,7 @@ async function planFor(g: any, item: any, ctx: any, threshold: number): Promise<
     if (type === "subcontractor_application") {
       const a = g.application || {}
       const amt = num(a.amount_due) ?? num(a.gross_to_date)
+      if (sure(pc) && who) return { status: "filed", decision, reason: `Application${a.number ? " #" + a.number : ""} from ${who} — waiting for a check and approval in Payments` }
       return { status: "to_check", decision, reason: `Subcontractor application${who ? " from " + who : ""}${a.number ? " #" + a.number : ""}${amt != null ? " — £" + Math.round(amt).toLocaleString("en-GB") : ""}: check and approve` }
     }
     if (!sure(pc)) return { status: "to_check", decision, reason: `Probably ${project.project_name} — please confirm` }
@@ -1221,11 +1522,27 @@ async function planFor(g: any, item: any, ctx: any, threshold: number): Promise<
   if (type === "subcontractor_quote" || type === "supplier_quote") {
     if (!project) return { status: "to_check", reason: "Couldn't tell which job this quote is for" }
     if (!sure(pc)) return { status: "to_check", reason: `Probably ${project.project_name} — please confirm` }
-    if (!sub && !sup) return { status: "to_check", reason: vendor.name ? `“${vendor.name}” isn't in the CRM yet` : "Couldn't tell who sent the quote" }
-    if (!sure(vc)) return { status: "to_check", reason: `Probably from ${(sub || sup).company_name} — please confirm` }
-    const req = ctx.requests.find((t: any) => t.id === g.quote?.request_id && t.project_id === project.id)
-    if (!req) return { status: "to_check", reason: `No open quote request for ${g.quote?.trade || "this trade"} on ${project.project_name} — create one?` }
-    return { status: "filed", decision: { target: "quote", project_id: project.id, task_id: req.id, subcontractor_id: sub?.id || null, supplier_id: sup?.id || null }, reason: g.reason || "" }
+    // The firm: the one the reader matched, else the same name in the directory, else a new one
+    const name = coName(vendor.name)
+    const bySub = sub || (name ? ctx.subcontractors.find((x: any) => sameCo(x.company_name, name)) : null)
+    const bySup = sup || (name && !bySub ? ctx.suppliers.find((x: any) => sameCo(x.company_name, name)) : null)
+    const known = sub || sup || bySub || bySup
+    if (!known && (!name || isUs(name))) return { status: "to_check", reason: "Couldn't tell who sent the quote" }
+    if (!sure(vc) && !(known && sameCo(known.company_name, name) && vc >= 0.6)) return { status: "to_check", reason: `Probably from ${known?.company_name || name} — please confirm` }
+    const trade = g.quote?.trade || null
+    let req: any = ctx.requests.find((t: any) => t.id === g.quote?.request_id && t.project_id === project.id)
+    if (!req) {
+      const m = matchRequest(ctx.requests, project.id, trade)
+      if (m === "unsure") return { status: "to_check", reason: `More than one quote request could fit ${trade} on ${project.project_name} — pick one` }
+      req = m
+    }
+    const title = req ? null : requestTitle(trade)
+    if (!req && !title) return { status: "to_check", reason: `Couldn't tell which trade this quote is for on ${project.project_name}` }
+    const kind = type === "subcontractor_quote" ? "subcontractor" : "supplier"
+    const notes = [known ? null : `${name} added as a new ${kind} (not approved yet)`, req ? null : `quote request “${title}” opened`].filter(Boolean)
+    return { status: "filed", decision: { target: "quote", project_id: project.id, task_id: req?.id || null, ...(req ? {} : { new_request_title: title, auto_request: true }),
+      subcontractor_id: (sub || (!sup && bySub))?.id || null, supplier_id: (sup || (!sub && !bySub && bySup))?.id || null, ...(known ? {} : { new_company: { kind, name, trade: tradeGroup(trade) || trade } }) },
+      reason: [g.reason || "", notes.length ? notes.join("; ") : ""].filter(Boolean).join(" — ") }
   }
   return { status: "to_check", reason: "Not sure where this goes" }
 }
@@ -1334,7 +1651,7 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
     }).select("id").single()
     const { data: row, error } = ins
     if (error) throw new Error(error.message)
-    if (!replacing && !NO_VERSIONING.has(folder)) {
+    if (!replacing && !NO_VERSIONING.has(folder) && d.new_folder?.name !== "Superseded") {
       try { const v = await supersedeOlder(p.id, folder, sub, row.id, item.file_name, meta, sentAt(item0)); if (v) out.versions = v }
       catch (e) { console.warn("versions:", (e as Error).message) }
     }
@@ -1384,15 +1701,20 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
     let taskId = d.task_id
     const { data: p } = await sb.from("projects").select("id, project_name").eq("id", d.project_id).maybeSingle()
     if (!p) throw new Error("Job not found")
-    if (!taskId && d.new_request_title) {
-      const { data: t, error } = await sb.from("tasks").insert({
-        project_id: p.id, title: String(d.new_request_title).slice(0, 200), status: "active", priority: "medium",
-        is_quote: true, created_by: actorId, description: "Created from an emailed quote (Inbox)",
-      }).select("id").single()
-      if (error) throw new Error("Couldn't create the quote request: " + error.message)
-      taskId = t.id
+    if (d.new_company?.name && !d.subcontractor_id && !d.supplier_id) {
+      const c = await ensureCompany(d.new_company, item, g)
+      d = { ...d, [c.kind === "subcontractor" ? "subcontractor_id" : "supplier_id"]: c.id }
+      if (c.added) out.added_company = { id: c.id, kind: c.kind, name: c.name }
     }
+    if (!taskId && d.new_request_title) { taskId = await ensureRequest(p.id, String(d.new_request_title), actorId, !!d.auto_request); if (d.auto_request) out.new_request = d.new_request_title }
     if (!taskId) throw new Error("Pick a quote request")
+    // The same quote sent twice (same firm, reference and price) isn't listed twice
+    if (!actorId && g.quote?.reference && (d.subcontractor_id || d.supplier_id)) {
+      const { data: same } = await sb.from("task_quotes").select("id, amount, notes").eq("task_id", taskId).eq(d.subcontractor_id ? "subcontractor_id" : "supplier_id", d.subcontractor_id || d.supplier_id).limit(50)
+      const amt = num(g.quote?.amount), net = amt == null ? null : (g.quote?.vat === "gross" ? amt / 1.2 : amt)
+      if ((same || []).some((q: any) => String(q.notes || "").startsWith(`Ref ${g.quote.reference} `) && (net == null || q.amount == null || Math.abs(Number(q.amount) - net) < 1)))
+        return { status: "duplicate", filed_to: { ...out, project_id: p.id, task_id: taskId, label: "This quote is already listed" } }
+    }
     const path = `${taskId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${extOf(item.file_name) || "pdf"}`
     await copyStaged(item, path, TASK_BUCKET)
     const { data: tf, error: tfErr } = await sb.from("task_files").insert({
@@ -1833,7 +2155,7 @@ async function processItem(item: any, ctx: any, system: string, threshold: numbe
       confidence: Math.min(num(g.type_confidence) ?? 0, g.project_id ? (num(g.project_confidence) ?? 0) : 1),
       guess: g, attempts: (item.attempts || 0) + 1, last_error: null,
     }
-    if (plan.status !== "filed") return upd({ ...base, status: plan.status, reason: plan.reason, guess: plan.decision ? { ...g, _plan: plan.decision } : g })
+    if (plan.status !== "filed") return upd({ ...base, status: plan.status, reason: plan.reason, ...(plan.filed_to ? { filed_to: plan.filed_to } : {}), guess: plan.decision ? { ...g, _plan: plan.decision } : g })
     // Trial: show where it would have gone, file nothing
     if (trial) return upd({ ...base, status: "to_check", reason: "Trial — ready to file", guess: { ...g, _plan: plan.decision } })
     item.guess = g
@@ -1919,6 +2241,40 @@ async function run() {
   return { ok: !note, added, read: done, waiting: left || 0, note: summary, ...(rechecked ? { rechecked } : {}), ...(learned ? { learned } : {}), ...cacheNote() }
 }
 
+// ─── Settling what waits, without reading it again ───────────────────────────
+// Quotes, subcontractor applications and drawings already read: planned again with
+// today's directory, quote requests and Design portal list.
+async function settle(dry: boolean, max: number) {
+  const started = Date.now()
+  const { data: st } = await sb.from("intake_settings").select("auto_threshold, trial").eq("id", 1).maybeSingle()
+  const threshold = Number(st?.auto_threshold) || 0.85
+  const since = new Date(Date.now() - 20 * 3600_000).toISOString()
+  const { data: items } = await sb.from("intake_items").select("*").eq("status", "to_check").in("doc_type", ["supplier_quote", "subcontractor_quote", "subcontractor_application", "drawing"])
+    .order("source_created_at", { ascending: true }).limit(600)
+  const todo = (items || []).filter((i: any) => i.guess?.project_id && (dry || !i.guess?._settled_at || i.guess._settled_at < since)).slice(0, max)
+  const ctx = await loadContext()
+  const res: any[] = []; const n: Record<string, number> = { filed: 0, duplicate: 0, waiting: 0, error: 0 }
+  for (const item of todo) {
+    if (Date.now() - started > 100_000) break
+    const g = { ...item.guess, _settled_at: new Date().toISOString() }
+    const now = new Date().toISOString()
+    try {
+      const plan: Plan = await planFor(g, item, ctx, threshold)
+      if (dry || st?.trial !== false) { res.push({ file: cleanName(item.file_name).slice(0, 80), was: String(item.reason || "").slice(0, 70), now: plan.status, why: plan.reason?.slice(0, 160), to: plan.decision?.new_request_title || plan.decision?.path_label || plan.filed_to?.label, co: plan.decision?.new_company?.name }); n[plan.status === "to_check" ? "waiting" : plan.status] = (n[plan.status === "to_check" ? "waiting" : plan.status] || 0) + 1; continue }
+      if (plan.status === "filed") {
+        item.guess = g
+        const r: any = await fileItem(item, plan.decision, null)
+        await sb.from("intake_items").update({ status: r.status, reason: plan.reason || item.reason, filed_to: r.filed_to, filed_at: now, filed_by: null, guess: g, updated_at: now }).eq("id", item.id)
+        if (r.status === "filed" && plan.decision?.target === "quote") Object.assign(ctx, await loadContext())   // a new firm or request is there for the next one
+        n[r.status] = (n[r.status] || 0) + 1
+      } else if (plan.status === "duplicate") {
+        await sb.from("intake_items").update({ status: "duplicate", reason: plan.reason, filed_to: plan.filed_to || null, guess: g, updated_at: now }).eq("id", item.id); n.duplicate++
+      } else { await sb.from("intake_items").update({ guess: { ...g, ...(plan.decision ? { _plan: plan.decision } : {}) }, ...(String(item.reason || "").startsWith("Second look") ? {} : { reason: plan.reason || item.reason }) }).eq("id", item.id); n.waiting++ }
+    } catch (e) { n.error++; await sb.from("intake_items").update({ guess: g, last_error: String((e as Error).message || e).slice(0, 300) }).eq("id", item.id) }
+  }
+  return { ok: true, dry_run: dry, looked_at: res.length || Object.values(n).reduce((a, b) => a + b, 0), ...n, ...(dry ? { items: res } : {}), ...cacheNote() }
+}
+
 // ─── HTTP ────────────────────────────────────────────────────────────────────
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS })
@@ -1942,7 +2298,7 @@ Deno.serve(async (req) => {
     const { data: prof } = await sb.from("profiles").select("id, role").eq("id", u.user.id).maybeSingle()
     if (!prof || !FILERS.includes(prof.role)) return json({ error: "Your role can't file documents" }, 403)
     actorId = prof.id
-  } else if (action !== "run" && action !== "datasheets" && action !== "xero" && action !== "resort" && action !== "learn" && action !== "review") {
+  } else if (action !== "run" && action !== "datasheets" && action !== "xero" && action !== "resort" && action !== "learn" && action !== "review" && action !== "drawings" && action !== "settle") {
     return json({ error: "Schedule can only run" }, 403)
   }
 
@@ -1955,6 +2311,8 @@ Deno.serve(async (req) => {
       return json(await run())
     }
 
+    if (action === "drawings") return json(await designCheck(isUuid(body.project_id) ? body.project_id : null, body.dry_run !== false))
+    if (action === "settle") return json(await settle(body.dry_run !== false, Math.min(600, Number(body.max) || 40)))
     if (action === "datasheets") return json(await findDatasheets(cron ? 4 : 3))
     if (action === "review") {
       const { data: s } = await sb.from("intake_settings").select("enabled, trial, auto_threshold").eq("id", 1).maybeSingle()
