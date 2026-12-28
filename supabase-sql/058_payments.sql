@@ -149,6 +149,9 @@ begin return t::date; exception when others then return null; end $$;
 create or replace function public.safe_num(t text) returns numeric language plpgsql immutable as $$
 begin return regexp_replace(t, '[£,\s]', '', 'g')::numeric; exception when others then return null; end $$;
 
+-- "PN685/A04" → 4, "02" → 2, "C0 - App3-6854198" → 3, "2 - amended" → 2
+create or replace function public.payment_no(t text) returns int language sql immutable as $$
+  select coalesce(substring(t from '(?i)(?:app(?:lication)?|afp|pn|no|a)[\s#._-]*0*(\d{1,3})(?!\d)$'), substring(t from '(?i)app[\s#._-]*0*(\d{1,3})(?!\d)'), substring(t from '^\D{0,4}0*(\d{1,3})(?!\d)'))::int $$;
 create or replace function public.payment_from_intake(i public.intake_items, p_quiet boolean default false) returns void
 language plpgsql security definer set search_path = public as $$
 declare g jsonb := i.guess; v_kind text; v_project uuid; v_company text; v_no text; v_claimed numeric; v_gross numeric; v_period date; v_got date; v_notice date; v_final date; v_basis text; v_days int; v_id uuid; v_job text; v_who uuid;
@@ -160,6 +163,9 @@ begin
   if v_project is null then return; end if;
   select project_name into v_job from projects where id = v_project;
   if v_job is null then return; end if;
+  -- A valuation recommendation or an adjusted copy of our own PA isn't the notice itself.
+  -- ("DRAFT" in the name doesn't count: Bishops Waltham's agent issues its real notices that way.)
+  if v_kind = 'invoice' and i.file_name ~* 'recommendation|adjusted' then return; end if;
   v_no := nullif(trim(g->'application'->>'number'), '');
   v_claimed := safe_num(g->'application'->>'amount_due');
   v_gross := safe_num(g->'application'->>'gross_to_date');
@@ -177,10 +183,19 @@ begin
     v_notice := v_got + coalesce(v_days, 3);
     v_basis := case when v_days is null then 'Invoice within 3 days of the notice — check the contract' else 'From this job''s contract: invoice within ' || v_days || ' days of the notice' end;
   end if;
-  -- The same application or notice sent again (another copy or another person) isn't listed twice
+  -- The same application or notice sent again (another copy, or the cover email) isn't listed twice.
+  -- Two files that claim different amounts both stay: a person decides which one stands.
   if exists (select 1 from payments p where p.kind = v_kind and p.project_id = v_project and p.intake_item_id is distinct from i.id
-      and (v_kind = 'invoice' or lower(p.company) = lower(v_company)) and p.claimed is not distinct from v_claimed
-      and p.gross_to_date is not distinct from v_gross and (p.number is not distinct from v_no or p.period_to is not distinct from v_period)) then return; end if;
+      and (v_kind = 'invoice' or lower(p.company) = lower(v_company))
+      and (  (p.claimed is not distinct from v_claimed and p.gross_to_date is not distinct from v_gross and (p.number is not distinct from v_no or p.period_to is not distinct from v_period))
+          or (payment_no(p.number) = payment_no(v_no) and abs(p.claimed - v_claimed) <= 1)
+          or (payment_no(p.number) = payment_no(v_no) and v_claimed is null and abs(p.received_on - v_got) <= 10 and v_kind = 'pay'))) then return; end if;
+  -- …and the figure arriving after its cover email fills that row in
+  update payments p set claimed = v_claimed, gross_to_date = v_gross, intake_item_id = i.id, updated_at = now(), file_name = i.file_name
+    where p.kind = 'pay' and v_kind = 'pay' and p.project_id = v_project and p.claimed is null and v_claimed is not null and p.status = 'new' and p.intake_item_id is distinct from i.id
+      and lower(p.company) = lower(v_company) and payment_no(p.number) = payment_no(v_no) and abs(p.received_on - v_got) <= 10
+      and not exists (select 1 from payments q where q.intake_item_id = i.id);
+  if found then return; end if;
   insert into payments (kind, project_id, intake_item_id, doc_file_id, company, subcontractor_id, number, period_to, claimed, gross_to_date, received_on, notice_by, final_date, dates_basis, file_name)
   values (v_kind, v_project, i.id, (case when i.filed_to->>'file_id' ~ '^[0-9a-f-]{36}$' then (i.filed_to->>'file_id')::uuid end), v_company,
     (select id from subcontractors where id::text = g->'vendor'->>'id'), v_no, v_period, v_claimed, v_gross, v_got, v_notice, v_final, v_basis,
@@ -210,5 +225,40 @@ drop trigger if exists payments_from_intake on public.intake_items;
 create trigger payments_from_intake after insert or update of status, doc_type, guess, filed_to on public.intake_items
   for each row when (new.doc_type in ('subcontractor_application','client_payment_notice')) execute function public.payment_from_intake_trg();
 
+-- ── A payment notice uploaded by hand ───────────────────────────────────────
+-- (the Inbox's own files are skipped: they already have their row, with the amount)
+create or replace function public.payment_upload(new public.project_doc_files, p_quiet boolean default false) returns void language plpgsql security definer set search_path = public as $$
+declare v_no text; v_days int; v_id uuid; v_who uuid; v_job text; v_client text; v_many boolean; v_got date := new.created_at::date;
+begin
+  if new.folder_key <> '03-payment-notice' or new.meta ? 'intake_item_id' or new.file_name ~* 'recommendation|adjusted' then return; end if;
+  select project_name, client_name into v_job, v_client from projects where id = new.project_id;
+  -- Our valuation number if it's there ("PN 75 … Val 11" is 11), else the notice's own
+  v_no := coalesce(substring(new.file_name from '(?i)\mval(?:uation)?\s*(?:no\.?|#)?[\s_-]*0*(\d{1,3})(?!\d)'),
+    substring(new.file_name from '(?i)(?:payment\s*(?:notice|certificate)|\mIPN|\mPN)\s*(?:no\.?|#)?[\s_-]*0*(\d{1,3})(?!\d)'));
+  select count(*) >= 2 into v_many from project_doc_folders where project_id = new.project_id and parent_key = '03-payment-notice';
+  if exists (select 1 from payments p where p.kind = 'invoice' and p.project_id = new.project_id
+      and (p.doc_file_id = new.id or (not v_many and payment_no(p.number) = v_no::int)
+        or regexp_replace(lower(p.file_name), '\s*\(\d+\)|\.[a-z0-9]+$', '', 'g') = regexp_replace(lower(new.file_name), '\s*\(\d+\)|\.[a-z0-9]+$', '', 'g'))) then return; end if;
+  select invoice_days into v_days from project_contract where project_id = new.project_id;
+  insert into payments (kind, project_id, doc_file_id, company, number, received_on, notice_by, dates_basis, file_name)
+    values ('invoice', new.project_id, new.id, coalesce(v_client, 'Client'), v_no, v_got, v_got + coalesce(v_days, 3),
+      case when v_days is null then 'Invoice within 3 days of the notice — check the contract' else 'From this job''s contract: invoice within ' || v_days || ' days of the notice' end, new.file_name) returning id into v_id;
+  insert into payment_events (payment_id, actor_name, step, note) values (v_id, 'Payment agent', 'came in', new.file_name);
+  if p_quiet then return; end if;
+  for v_who in select a.user_id from payment_approvers a join profiles pr on pr.id = a.user_id where pr.role = 'accountant' loop
+    insert into notifications (user_id, title, message, type, link) values (v_who, 'Raise an invoice — ' || coalesce(v_job, 'job'), 'Payment notice' || coalesce(' ' || v_no, '') || ' was uploaded. Send our invoice by ' || to_char(v_got + coalesce(v_days, 3), 'DD Mon') || '.', 'warning', '/payments');
+  end loop;
+exception when others then raise warning 'payment_upload: %', sqlerrm;      -- never stops an upload
+end $$;
+revoke all on function public.payment_upload(public.project_doc_files, boolean) from public, anon, authenticated;
+create or replace function public.payment_from_upload() returns trigger language plpgsql security definer set search_path = public as $$
+begin perform payment_upload(new); return null; end $$;
+drop trigger if exists payments_from_upload on public.project_doc_files;
+create trigger payments_from_upload after insert on public.project_doc_files
+  for each row when (new.folder_key = '03-payment-notice') execute function public.payment_from_upload();
+
 -- What's already here (quietly: no notifications for old ones)
-select count(public.payment_from_intake(i, true)) from (select * from public.intake_items where doc_type in ('subcontractor_application','client_payment_notice') and status in ('filed','to_check') order by coalesce(source_created_at, created_at)) i;
+select count(public.payment_from_intake(i, true)) from (select * from public.intake_items where doc_type in ('subcontractor_application','client_payment_notice') and status in ('filed','to_check') order by (file_name ~* 'notice|certificate|request|application') desc, coalesce(source_created_at, created_at)) i;
+-- …and notices uploaded by hand since December (jobs with building folders are covered by the Inbox above)
+select count(public.payment_upload(d, true)) from (select f.* from public.project_doc_files f where f.folder_key = '03-payment-notice' and f.created_at >= '2026-12-01'
+  and (select count(*) from public.project_doc_folders b where b.project_id = f.project_id and b.parent_key = '03-payment-notice') < 2 order by f.created_at) d;
