@@ -1344,6 +1344,12 @@ async function readCompany(item: any): Promise<any> {
     if (/@cltd\.co\.uk/i.test(o.email || "")) o.email = null
     if (/E14\s*5AA|DA14\s*6DW/i.test(o.postcode || "")) o.postcode = o.address = o.city = null
     if (isUs(o.company_name)) return {}
+    if (o.postcode) {
+      // "C010 1JL" is CO10 1JL: no UK area is a letter then nought
+      const pc = o.postcode.toUpperCase().replace(/\s+/g, "").replace(/^([A-Z])0(?=\d{1,2}\d[A-Z]{2}$)/, "$1O")
+      o.postcode = /^[A-Z]{1,2}\d[A-Z\d]?\d[A-Z]{2}$/.test(pc) ? `${pc.slice(0, -3)} ${pc.slice(-3)}` : null
+    }
+    if (o.email && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(o.email)) o.email = null
     return o
   } catch { return {} }
 }
