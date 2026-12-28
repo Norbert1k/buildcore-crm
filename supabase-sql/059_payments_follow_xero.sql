@@ -29,11 +29,15 @@ create or replace function public.firm_word(t text) returns text language sql im
 create or replace function public.payment_match_xero() returns jsonb language plpgsql security definer set search_path = public as $$
 declare p payments; v_ids text[]; s xero_sales; b xero_bills; n_inv int := 0; n_rec int := 0; n_paid int := 0;
 begin
-  -- Money in: the notice's amount, to the penny, on one invoice raised around then
-  for p in select * from payments where kind = 'invoice' and status = 'new' and claimed > 0 and xero_invoice_id is null loop
+  -- Money in: the notice's amount (give or take rounding) on one invoice raised around then.
+  -- A notice can be sent again months later, so the window starts at its own period.
+  -- No amount read → the one invoice for that job raised with the notice.
+  for p in select * from payments where kind = 'invoice' and status = 'new' and xero_invoice_id is null loop
     select array_agg(x.xero_invoice_id) into v_ids from xero_sales x
-      where x.status in ('AUTHORISED','PAID') and abs(x.sub_total - p.claimed) < 0.02
-        and x.date between p.received_on - 21 and p.received_on + 60
+      where x.status in ('AUTHORISED','PAID')
+        and case when p.claimed > 0 then abs(x.sub_total - p.claimed) <= 0.05 and x.date between least(p.received_on - 21, p.period_to) and p.received_on + 60
+            else x.date between p.received_on - 1 and p.received_on + 5
+              and exists (select 1 from projects j where j.id = p.project_id and length(trim(j.project_name)) > 3 and x.reference ilike '%' || trim(j.project_name) || '%') end
         and not exists (select 1 from payments q where q.kind = 'invoice' and q.xero_invoice_id = x.xero_invoice_id);
     if coalesce(array_length(v_ids, 1), 0) <> 1 then continue; end if;
     select * into s from xero_sales where xero_invoice_id = v_ids[1];
