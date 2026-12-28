@@ -1099,7 +1099,7 @@ function dIdent(name: string, number: unknown, revision: unknown): DIdent {
   return { keys: [...keys], rev: r && f.rev && r !== f.rev ? null : (r || f.rev), suit: dSuit(revision) ?? dSuit(name) }
 }
 type DRow = { id: string; file_id: string; name: string; folder: string | null; number: string | null; revision: string | null; file_size: number | null; is_current: boolean; i: DIdent }
-type DIndex = { rows: DRow[]; best: Map<string, DRow | null>; held?: Set<string> }
+type DIndex = { rows: DRow[]; best: Map<string, DRow | null>; held?: Map<string, string> }
 function dIndex(raw: any[]): DIndex {
   const rows: DRow[] = raw.map(r => ({ ...r, i: dIdent(r.name, r.number, r.revision) }))
   const m = new Map<string, DRow[]>()
@@ -1147,8 +1147,13 @@ async function designIndex(projectId: string): Promise<DIndex | null> {
     const rows = await allRows(() => sb.from("design_register").select("id, file_id, name, folder, number, revision, file_size, is_current").eq("project_id", projectId).order("id"))
     ix = rows.length ? dIndex(rows) : null
     if (ix) {
-      const mine = await allRows(() => sb.from("project_doc_files").select("id, file_name, file_size, meta").eq("project_id", projectId).eq("folder_key", "00-project-information").order("id"))
-      ix.held = new Set(mine.map((f: any) => dJudge(ix!, { name: f.file_name, size: f.file_size, number: f.meta?.drawing?.number, revision: f.meta?.drawing?.revision })).filter(v => v.is === "same" || v.is === "newer").map(v => v.hit!.file_id))
+      // Which portal drawings the CRM holds, and the folder each is in
+      const mine = await allRows(() => sb.from("project_doc_files").select("id, file_name, file_size, subfolder_key, meta").eq("project_id", projectId).eq("folder_key", "00-project-information").order("id"))
+      ix.held = new Map()
+      for (const f of mine as any[]) {
+        const v = dJudge(ix, { name: f.file_name, size: f.file_size, number: f.meta?.drawing?.number, revision: f.meta?.drawing?.revision })
+        if ((v.is === "same" || v.is === "newer") && f.subfolder_key) ix.held.set(v.hit!.file_id, f.subfolder_key)
+      }
     }
   } catch { ix = null }
   dMemo.set(projectId, { at: Date.now(), ix })
@@ -1285,7 +1290,7 @@ async function designCheck(only: string | null, dry: boolean) {
       for (const o of owed.values()) {
         if (Date.now() - started > 115_000) break
         const r = await bringCurrent(p, o.cur, o.from, o.path, tops, folders).catch(e => ({ ok: false, why: String((e as Error).message || e) }))
-        if (r.ok) brought++; else { notBrought.push(`${o.cur.name}: ${(r as any).why}`); if (!/Claude \d|download|portal didn't|timed? ?out/i.test((r as any).why)) skipped[o.cur.id] = `${o.cur.name}: ${(r as any).why}` }
+        if (r.ok) brought++; else { notBrought.push(`${o.cur.name}: ${(r as any).why}`); if (!/Claude \d|download|rate limit|portal didn't|timed? ?out/i.test((r as any).why)) skipped[o.cur.id] = `${o.cur.name}: ${(r as any).why}` }
       }
       await sb.from("design_checks").upsert({ project_id: p.id, checked_at: at, portal_files: rows.filter((r: any) => r.is_current).length, moved, newer, skipped, note: `${same} match the portal, ${old.length} older, ${newer.length} newer, ${absent} not in the portal, ${unsure} couldn't be compared, ${kept} older ones left in contract / planning sets` })
     }
@@ -1389,14 +1394,14 @@ const TRADE_GROUPS: [RegExp, string][] = [
 const tradeGroup = (t: unknown) => { const s = String(t || ""); return TRADE_GROUPS.find(([re]) => re.test(s))?.[1] || null }
 const TRADE_FILL = new Set(["supply", "supplies", "install", "installation", "materials", "material", "quote", "quotes", "quotation", "package", "works", "work", "and", "for", "the", "with", "fit", "products", "equipment", "system", "systems", "services", "report", "all", "metal", "general", "various", "site", "main", "building"])
 // Groups where one request per job is the norm, whatever words it was given
-const ONE_REQUEST = new Set(["Metal Decking", "Lifts", "Sprinklers", "Scaffolding", "Kitchens", "Laundry Equipment", "Nurse Call", "Landscaping", "Waterproofing"])
+const ONE_REQUEST = new Set(["Metal Decking", "Lifts", "Sprinklers", "Scaffolding", "Kitchens", "Laundry Equipment", "Nurse Call", "Waterproofing"])
 // The reader's own pick has to be about the same trade
 const sameTrade = (title: unknown, trade: unknown) => {
   const a = tradeGroup(title), b = tradeGroup(trade)
   if (a && b) return a === b
   const x = tradeWords(title); return [...tradeWords(trade)].some(w => x.has(w))
 }
-const tradeWords = (t: unknown) => new Set(String(t || "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !TRADE_FILL.has(w)).map(w => w.replace(/(ings|ing|ies|es|s)$/, "")))
+const tradeWords = (t: unknown) => new Set(String(t || "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !TRADE_FILL.has(w)).map(w => w.replace(/(ings|ing|ies|es|s|e)$/, "")))
 function matchRequest(requests: any[], projectId: string, trade: unknown): { id: string } | "unsure" | null {
   const w = tradeWords(trade), group = tradeGroup(trade), mine = requests.filter((t: any) => t.project_id === projectId)
   const scored = mine.filter((t: any) => { const tg = tradeGroup(t.title); return !tg || !group || tg === group }).map((t: any) => {   // drainage pipes don't go under a drainage survey
@@ -1528,8 +1533,10 @@ async function planFor(g: any, item: any, ctx: any, threshold: number): Promise<
       // In the portal and in the CRM already: nothing to file. In the portal only: file this copy as normal
       if (v?.is === "same" && ix!.held?.has(v.hit!.file_id)) return { status: "duplicate", reason: `Already in the Design portal as ${v.hit!.name}`, filed_to: { target: "design_portal", project_id: project.id, label: `Design portal › ${v.hit!.folder ? v.hit!.folder + " › " : ""}${v.hit!.name}` } }
       if (v?.is === "older") {
-        decision.subfolder_key = "drawings"; decision.new_folder = { parent_key: "drawings", name: "Superseded" }
-        decision.path_label = `${project.project_name} › 01. Drawings › Superseded`
+        const beside = ix!.held?.get(v.hit!.file_id) || "drawings"      // next to its current copy
+        const { data: bf } = beside === "drawings" ? { data: null } : await sb.from("project_doc_folders").select("label").eq("project_id", project.id).eq("folder_key", beside).limit(1)
+        decision.subfolder_key = beside; decision.new_folder = { parent_key: beside, name: "Superseded" }
+        decision.path_label = `${project.project_name} › 01. Drawings › ${bf?.[0]?.label ? bf[0].label + " › " : ""}Superseded`
         return { status: "filed", decision, reason: `Older revision — the Design portal has ${v.hit!.name}` }
       }
     }
