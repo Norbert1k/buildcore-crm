@@ -988,6 +988,10 @@ async function xeroRun(limit = XERO_PER_RUN, force = false) {
 
   const ctx = await loadContext()
   const system = systemPrompt(ctx)
+  // Our own order numbers settle the job on their own ("CCG-PO-2026-0020" on every Howdens invoice)
+  const orders = (await allRows(() => sb.from("purchase_orders").select("id, order_number, project_id, brief_description").not("project_id", "is", null).order("id"))).filter(o => o.order_number)
+  const jobName = (id: string) => String(ctx.projects.find((p: any) => p.id === id)?.project_name || "").trim()
+  const orderHint = orders.length ? `\nOur order numbers and their jobs: ${[...new Set(orders.map(o => `${o.order_number} = ${jobName(o.project_id)}`))].join("; ")}. An order number printed on the invoice settles the job: project_confidence 0.95.` : ""
   let read = 0, noted = 0, skipped = 0, refiled = 0, begun = 0, stop = ""
   await Promise.all([0, 1].map(async () => {
   while (todo.length) {
@@ -1008,7 +1012,8 @@ async function xeroRun(limit = XERO_PER_RUN, force = false) {
       const notes = [...new Set(lines.map((l: any) => String(l.description || "").trim()).filter(d => d.length > 1))].slice(0, 8).join("; ")
       const hint = `This is the supplier's invoice attached to a bill in CCG's Xero: ${b.contact_name || "supplier"} ${b.invoice_number || ""}, dated ${b.date}, £${b.total ?? "?"}${b.reference ? `, reference "${b.reference}"` : ""}.` +
         (notes ? `\nBookkeeping notes on the bill: ${notes}` : "") +
-        `\nThe job is usually shown by the delivery / site address, a site or job name, or an order reference. List every product on it.`
+        `\nThe job is usually shown by the delivery / site address, a site or job name, or an order reference. List every product on it.` + orderHint +
+        `\nOn supplier invoices a job's own name is enough, even misspelt or with no address ("Bishop Waltham Care Home", "Bishaps Walthham", "Arcadia", "Arcidia", "Merton" in the delivery, collected-for or customer-reference line): project_confidence 0.85. A nearby branch, the kind of goods, or a guess is not enough: stay below 0.6.`
       const g = await readWithClaude(system, item, bytes, hint, false, MODEL, "low")
       read++
       const project = ctx.projects.find((p: any) => p.id === g.project_id) || null
