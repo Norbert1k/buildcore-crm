@@ -746,7 +746,7 @@ function FileCard({ file, onPreview, onDelete, canDelete, selected, onSelect, on
         {/* "Hidden" badge — overlay on the thumbnail when not visible to client */}
         {!clientVisible && clientSection && (
           <div style={{
-            position: 'absolute', top: 6, right: 28, zIndex: 2,
+            position: 'absolute', top: 6, left: 30, zIndex: 2,
             background: 'rgba(0,0,0,0.7)', color: '#fff',
             fontSize: 10, fontWeight: 600,
             padding: '2px 6px', borderRadius: 3,
