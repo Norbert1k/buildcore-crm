@@ -67,8 +67,14 @@ Deno.serve(async (req: Request) => {
     const storagePath: string | undefined = body?.storage_path
     if (!storagePath) throw new Error("storage_path is required")
 
-    // Fetch PDF from Supabase storage using service role
+    // Fetch PDF from Supabase storage using service role — for CRM staff only
     const supa = createClient(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!)
+    const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "")
+    const { data: who } = token ? await supa.auth.getUser(token) : { data: { user: null } }
+    const { data: staff } = who?.user ? await supa.from("profiles").select("id").eq("id", who.user.id).maybeSingle() : { data: null }
+    if (!staff) {
+      return new Response(JSON.stringify({ error: "CRM staff only" }), { status: 403, headers: { ...CORS, "Content-Type": "application/json" } })
+    }
     const { data: blob, error: dlErr } = await supa.storage.from("project-docs").download(storagePath)
     if (dlErr || !blob) throw new Error(`Storage download failed: ${dlErr?.message || "no data"}`)
 
