@@ -244,7 +244,7 @@ async function compose(sb: any, body: any) {
     { type: "text", text: `REFERENCE SECTIONS (imitate these):\n${JSON.stringify(plan.map(p => refSection(p.ref || p.id)).filter(Boolean))}` },
     ...context,
     { type: "text", text: `Write these ${kind} sections, in this order, keeping id/num/title exactly:\n${JSON.stringify(plan.map(({ id, num, title, gt, flow }) => ({ id, num, title, gt, flow })))}\nReturn {"sections":[...]} only.` },
-  ], 6000).then((r: any) => r.sections || [])
+  ], 14000).then((r: any) => r.sections || [])
 
   const meta = claude(COMPOSE_SYSTEM, [
     { type: "text", text: `REFERENCE (cover, document control and appendices to imitate):\n${JSON.stringify({ om: { job: EXs().scotsbridge.job, doc: EXs().scotsbridge.doc, appendices: EXs().scotsbridge.appendices }, tenant: { job: EXs().tenant.job, doc: EXs().tenant.doc } })}` },
@@ -253,10 +253,10 @@ async function compose(sb: any, body: any) {
 O&M doc.ref "CCG-OM-${ref}-001", tenant doc.ref "CCG-HUG-${ref}", issue "Draft", status "Draft", status_short "DRAFT".
 Appendices: client-facing source documents in this order — CCG warranty, manufacturer guarantees, drawings, calculations, product data, safety data sheets;
 each { letter, title, source, note, file: { table, id } } using ids from the readings. ${o.tenant ? 'Tenant: layout "a5", css_extra "tenant.css", no appendices.' : ""} Return the JSON only.` },
-  ], 4000)
+  ], 14000)
 
-  const omParts = chunk(omPlan, 3).map(p => writeSections(p, "O&M"))
-  const tenantParts = tenantPlan ? chunk(tenantPlan, 4).map(p => writeSections(p, "tenant O&M (plain English for residents)")) : []
+  const omParts = chunk(omPlan, 2).map(p => writeSections(p, "O&M"))
+  const tenantParts = tenantPlan ? chunk(tenantPlan, 3).map(p => writeSections(p, "tenant O&M (plain English for residents)")) : []
   const [m, ...rest] = await Promise.all([meta, ...omParts, ...tenantParts])
   const omSections = rest.slice(0, omParts.length).flat()
   const tenantSections = rest.slice(omParts.length).flat()
@@ -311,7 +311,12 @@ Deno.serve(async (req: Request) => {
       const { data: st } = await sb.from("intake_settings").select("cron_token").eq("id", 1).maybeSingle()
       if (!st?.cron_token || intakeKey !== st.cron_token) return json({ error: "Bad key" }, 401)
       const body = await req.json()
-      if (body.action === "weekly") return await weekly(sb, body)
+      // Takes minutes: answer at once and carry on
+      if (body.action === "weekly") {
+        const job = weekly(sb, body).catch(async (e: Error) => { console.error("weekly", e.message); await sb.from("crm_alerts").upsert({ key: `om_weekly:${body.project_id}:${body.building || ""}`, project_id: body.project_id, kind: "om_weekly", severity: "info", title: "O&M draft didn’t finish", detail: String(e.message).slice(0, 200), action_label: "Handover", action_url: `/projects/${body.project_id}?tab=handover`, status: "open", last_seen: new Date().toISOString() }, { onConflict: "key" }) })
+        ;(globalThis as any).EdgeRuntime?.waitUntil(job)
+        return json({ status: "started" })
+      }
       if (body.action !== "read" || body.table !== "hs_files") return json({ error: "Only handover reads" }, 403)
       return await read(sb, body)
     }
