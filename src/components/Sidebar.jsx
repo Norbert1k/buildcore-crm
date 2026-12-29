@@ -63,6 +63,18 @@ export default function Sidebar({ expCounts = {}, reminderCount = 0, open, onClo
     return () => { stop = true; clearInterval(t) }
   }, [role])
 
+  // Datasheets: safety items waiting for a person
+  const [sheetCount, setSheetCount] = useState(0)
+  useEffect(() => {
+    if (!perms.nav.includes('documents')) return
+    let stop = false
+    const load = () => supabase.from('job_materials').select('sheet_id, product_sheets!inner(status)').eq('datasheet_status', 'found').eq('product_sheets.status', 'to_check').limit(1000)
+      .then(({ data, error }) => { if (!stop && !error) setSheetCount(new Set((data || []).map(r => r.sheet_id)).size) })
+    load()
+    const t = setInterval(load, 120000)
+    return () => { stop = true; clearInterval(t) }
+  }, [role])
+
   function handleNav() {
     if (window.innerWidth < 768) onClose()
   }
@@ -103,6 +115,7 @@ export default function Sidebar({ expCounts = {}, reminderCount = 0, open, onClo
     ]},
     { label: 'Compliance & files', items: [
       { to: '/inbox',                     key: 'documents', label: 'Inbox',        icon: iconInbox, todo: inboxCount },
+      { to: '/datasheets',                key: 'documents', label: 'Datasheets',   icon: <IconDoc />, todo: sheetCount },
       { to: '/subcontractors/compliance', key: 'documents', label: 'Compliance',   icon: <IconDoc />, expired: expCounts.expired || 0, expiring: expCounts.expiring || 0 },
       { to: '/company-documents',         key: 'company',   label: 'Company Docs', icon: <IconDoc /> },
     ]},

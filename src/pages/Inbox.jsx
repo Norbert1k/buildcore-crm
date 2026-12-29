@@ -605,8 +605,6 @@ function Materials({ projects, canFile, isAdmin, xeroBack }) {
   const [rows, setRows] = useState(null)
   const [job, setJob] = useState('')
   const [form, setForm] = useState({ manufacturer: '', product: '' })
-  const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState('')
   async function load() {
     const { data, error } = await supabase.from('job_materials').select('*').order('created_at', { ascending: false }).limit(500)
     setRows(error ? [] : data || [])
@@ -622,19 +620,14 @@ function Materials({ projects, canFile, isAdmin, xeroBack }) {
     setForm({ manufacturer: '', product: '' }); load()
   }
   async function notNeeded(r) { await supabase.from('job_materials').update({ datasheet_status: 'not_needed' }).eq('id', r.id); load() }
-  async function findNow() {
-    setBusy(true); setMsg('')
-    try { const r = await call({ action: 'datasheets' }); setMsg(`Looked up ${r.checked} · found ${r.found} — see To check`) } catch (e) { setMsg(e.message) }
-    setBusy(false); load()
-  }
   return (
     <div className="ib-card">
       <XeroLink isAdmin={isAdmin} canFile={canFile} onRead={load} back={xeroBack} />
       <div className="ib-maph">
         <b>Materials bought → datasheets</b>
-        {canFile && <button className="btn btn-sm" onClick={findNow} disabled={busy}>{busy ? 'Looking up…' : 'Find datasheets now'}</button>}
+        <Link className="btn btn-sm" to="/datasheets">Open Datasheets</Link>
       </div>
-      <div className="ib-hint" style={{ marginTop: 4 }}>From the invoices, delivery notes and orders that came in by email, and the supplier invoices on Xero bills. Only datasheets for these go into a job's O&M.{msg ? ' ' + msg : ''}</div>
+      <div className="ib-hint" style={{ marginTop: 4 }}>From the invoices, delivery notes and orders that came in by email, and the supplier invoices on Xero bills. Datasheets for these are found and filed by themselves.</div>
       <div className="ib-form" style={{ borderTop: 'none', paddingTop: 0 }}>
         <select value={job} onChange={e => setJob(e.target.value)} aria-label="Job">
           <option value="">All jobs</option>

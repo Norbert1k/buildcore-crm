@@ -39,6 +39,7 @@ const TaskDetail        = lazy(() => import('./pages/TaskDetail'))
 const Quotes            = lazy(() => import('./pages/Quotes'))
 const Inbox             = lazy(() => import('./pages/Inbox'))
 const Payments          = lazy(() => import('./pages/Payments'))
+const Datasheets        = lazy(() => import('./pages/Datasheets'))
 
 function HamburgerIcon() {
   return (
@@ -365,6 +366,7 @@ function ProtectedLayout() {
     '/suppliers': 'Suppliers',
     '/quotes': 'Quotes',
     '/inbox': 'Inbox',
+    '/datasheets': 'Datasheets',
     '/settings': 'Settings',
   }
   const p = location.pathname
@@ -411,6 +413,7 @@ function ProtectedLayout() {
               <Route path="/quotes" element={<NavGuard k="quotes"><Quotes /></NavGuard>} />
               <Route path="/payments" element={<NavGuard k="payments"><Payments /></NavGuard>} />
               <Route path="/inbox" element={<NavGuard k="documents"><Inbox /></NavGuard>} />
+              <Route path="/datasheets" element={<NavGuard k="documents"><Datasheets /></NavGuard>} />
               <Route path="/settings" element={<Settings />} />
               <Route path="/company-documents" element={<NavGuard k="company"><CompanyDocuments /></NavGuard>} />
               <Route path="/clients" element={<NavGuard k="clients"><Clients /></NavGuard>} />
