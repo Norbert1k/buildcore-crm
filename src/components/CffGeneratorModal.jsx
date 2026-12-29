@@ -856,6 +856,9 @@ export default function CffGeneratorModal({
         })
       if (uploadErr) throw uploadErr
 
+      // Clients see nothing new until a person says so (063)
+      const showNow = window.confirm('Show this new cashflow to the client now?\n\nOK – the client sees it.\nCancel – it stays hidden, and they keep seeing the one they have.')
+
       if (selectedBuilding) {
         // Per-building: just insert the new row, no archive flow.
         const { error: insertErr } = await supabase
@@ -867,6 +870,7 @@ export default function CffGeneratorModal({
             file_name: result.filename,
             file_size: result.blob.size,
             storage_path: storagePath,
+            client_visible: showNow,
           })
         if (insertErr) throw insertErr
       } else {
@@ -874,7 +878,7 @@ export default function CffGeneratorModal({
         // insert the new row. (Original Bishops-style behaviour.)
         const { data: existing } = await supabase
           .from('project_doc_files')
-          .select('id, storage_path, subfolder_key')
+          .select('id, storage_path, subfolder_key, client_visible')
           .eq('project_id', projectId)
           .eq('folder_key', PRIMARY_FOLDER)
           .in('subfolder_key', [CFF_SUBFOLDER, CFF_ARCHIVE_SUBFOLDER])
@@ -890,6 +894,7 @@ export default function CffGeneratorModal({
             file_name: result.filename,
             file_size: result.blob.size,
             storage_path: storagePath,
+            client_visible: showNow,
           })
         if (insertErr) throw insertErr
 
@@ -906,8 +911,11 @@ export default function CffGeneratorModal({
           r.subfolder_key === CFF_ARCHIVE_SUBFOLDER
         )
 
+        // Kept hidden → leave what the client sees today exactly as it is
+        const replaceNow = showNow || !previousCurrent.some(r => r.client_visible)
+
         // Delete old archive (DB + storage)
-        if (previousArchive.length > 0) {
+        if (replaceNow && previousArchive.length > 0) {
           const oldPaths = previousArchive.map(r => r.storage_path).filter(Boolean)
           if (oldPaths.length) {
             await supabase.storage.from('project-docs').remove(oldPaths)
@@ -919,7 +927,7 @@ export default function CffGeneratorModal({
         }
 
         // Demote previous current → archive
-        if (previousCurrent.length > 0) {
+        if (replaceNow && previousCurrent.length > 0) {
           await supabase
             .from('project_doc_files')
             .update({ subfolder_key: CFF_ARCHIVE_SUBFOLDER })

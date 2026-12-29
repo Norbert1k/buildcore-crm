@@ -196,6 +196,19 @@ async function check(): Promise<Alert[]> {
           detail: `"${latest.file_name}" isn't on the client portal, so their claimed figures stop at the previous PA.`,
           action_label: "Payment applications", action_url: docs, fix: "show_pa" })
       }
+      // 3b. Newest progress report not shown to the client yet (reports filed from email arrive hidden since 29 Dec 2026)
+      const newestReport = new Map<string, any>()
+      for (const f of mine.filter((f: any) => f.folder_key === "05-progress-report" && f.subfolder_key !== "superseded")) {
+        const k = f.subfolder_key || "", was = newestReport.get(k)
+        if (!was || new Date(f.created_at) > new Date(was.created_at)) newestReport.set(k, f)
+      }
+      for (const f of newestReport.values()) {
+        if (f.client_visible !== false || days(f.created_at) < 1 || new Date(f.created_at) < new Date("2026-12-29T00:00:00Z")) continue
+        out.push({ key: `report_hidden:${f.id}`, project_id: p.id, kind: "report_hidden", severity: "soon",
+          title: `Progress report not shown to the client — ${p.project_name}`,
+          detail: `"${f.file_name}" is filed but hidden. Show it if the client should have it on their portal.`,
+          action_label: "Progress reports", action_url: docs, fix: "show_pa" })
+      }
       // 4. CFF behind the PAs
       const cff = mine.filter((f: any) => f.folder_key === "00-project-information" && f.subfolder_key === "cff").map((f: any) => f.created_at).sort().slice(-1)[0]
       if (cff && new Date(cff) < new Date(latest.created_at)) {
@@ -459,7 +472,11 @@ async function fix(id: string, actorId: string) {
   const pas = files.filter((f: any) => f.subfolder_key !== "superseded" && paNo(f.file_name) != null)
   if (a.fix === "show_pa") {
     const fileId = a.key.split(":")[1]
-    await sb.from("project_doc_files").update({ client_visible: true }).eq("id", fileId).eq("project_id", a.project_id)
+    // Same rule as the CRM's "Show to client" button: only this file appears (063)
+    const { data: own } = await sb.from("project_doc_files").select("id").eq("id", fileId).eq("project_id", a.project_id).maybeSingle()
+    if (!own) throw new Error("That file is no longer there")
+    const { error } = await sb.rpc("show_to_client", { p_ids: [fileId], p_show: true })
+    if (error) throw new Error(error.message)
   } else if (a.fix === "archive_older_pa") {
     const [, , loc, n] = a.key.split(":")
     const vs = pas.filter((f: any) => (f.subfolder_key || "root") === loc && paNo(f.file_name) === Number(n))

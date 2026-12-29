@@ -7,17 +7,21 @@ import { useState, useEffect } from 'react'
  * Blocks interaction while uploading; fades out on completion.
  *
  * Props:
- *   uploadState: { active: boolean, files: string[], current: number, total: number, errors: string[] }
+ *   uploadState: { active: boolean, files: string[], current: number, total: number, errors: string[], shareIds?: string[] }
+ *   onShow(ids): when the files went into a section clients can see, asks whether to show them
  */
-export default function UploadProgress({ uploadState }) {
+export default function UploadProgress({ uploadState, onShow }) {
   const [visible, setVisible] = useState(false)
   const [fadeOut, setFadeOut] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const shareIds = (onShow && uploadState?.shareIds) || []
+  const asking = !uploadState?.active && shareIds.length > 0
 
   useEffect(() => {
     if (uploadState?.active) {
       setVisible(true)
       setFadeOut(false)
-    } else if (visible) {
+    } else if (visible && !asking) {
       // When upload finishes, show "Complete" briefly then fade out
       const timer = setTimeout(() => setFadeOut(true), 1400)
       const hide = setTimeout(() => setVisible(false), 1900)
@@ -104,6 +108,20 @@ export default function UploadProgress({ uploadState }) {
         {!done && currentFile && (
           <div style={{ fontSize: 13, color: 'var(--text2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             <span style={{ color: 'var(--text3)' }}>Current: </span>{currentFile}
+          </div>
+        )}
+
+        {asking && (
+          <div style={{ marginTop: 4 }}>
+            <div style={{ fontSize: 14, color: 'var(--text)', marginBottom: 12 }}>
+              {shareIds.length === 1 ? 'This file is' : 'These files are'} hidden from the client. Show {shareIds.length === 1 ? 'it' : 'them'} now?
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn" autoFocus disabled={busy} onClick={() => setVisible(false)}>Keep hidden</button>
+              <button className="btn btn-primary" disabled={busy} onClick={async () => { setBusy(true); try { await onShow(shareIds) } finally { setBusy(false); setVisible(false) } }}>
+                {busy ? 'Showing…' : 'Show to client'}
+              </button>
+            </div>
           </div>
         )}
 

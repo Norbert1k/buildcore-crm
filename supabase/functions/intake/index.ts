@@ -1791,7 +1791,7 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
       if (twin?.length) return { status: "duplicate", filed_to: { ...out, project_id: p.id, label: `Already in ${p.project_name} as ${twin[0].file_name}` } }
     }
     const path = sub ? `projects/${p.id}/${folder}/${sub}/${stamp}` : `projects/${p.id}/${folder}/${stamp}`
-    // Our progress report: shown like one published from the CRM (the client already has it by email)
+    // Our progress report. Like every new file it stays hidden from the client until someone shows it (063)
     const isReport = folder === "05-progress-report"
     await copyStaged(item, path)
     // What the Inbox read from it (the drawing's title block, who sent it, when) stays with the file
@@ -1800,7 +1800,7 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
       sender: senderOf(item0.file_name) || null, received_at: sentAt(item0), intake_item_id: isUuid(item.id) ? item.id : null }).filter(([, v]) => v != null))
     let ins = await sb.from("project_doc_files").insert({
       project_id: p.id, folder_key: folder, subfolder_key: sub, file_name: item.file_name,
-      file_size: item.file_size, storage_path: path, ...(isReport ? {} : { client_visible: false }), meta,
+      file_size: item.file_size, storage_path: path, client_visible: false, meta,
     }).select("id").single()
     // Before 046 is run there's no meta column — file it without
     if (ins.error && /meta/.test(ins.error.message)) ins = await sb.from("project_doc_files").insert({

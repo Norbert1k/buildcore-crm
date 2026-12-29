@@ -118,6 +118,20 @@ const PORTAL_TILE_SUBFOLDER_KEYS = new Set(
   PORTAL_TILE_TARGETS.filter(([, sk]) => sk != null).map(([, sk]) => sk)
 )
 
+// Sections the client portal can show. New files arrive hidden everywhere; here
+// people get a "Show to client" button. Elsewhere the client never sees the file,
+// so it isn't marked hidden.
+const CLIENT_SECTIONS = new Set(['01-project-order', '02-payment-application', '03-payment-notice', '04-variations', '05-progress-report', '06-project-programme'])
+const inClientSection = (folderKey, tileRoot) => CLIENT_SECTIONS.has(folderKey) || (!!tileRoot && tileRoot !== 'photos')
+
+// Shows or hides files for the client. In a folder the client can't see, only these files appear.
+async function setShownToClient(ids, show) {
+  const { data, error } = await supabase.rpc('show_to_client', { p_ids: ids, p_show: show })
+  if (error) throw error
+  if ((data?.changed || 0) < ids.length) throw new Error('You don’t have permission to change this.')
+  if (show && data?.section_off) alert('Marked to show, but this section is switched off for the client. Switch it on with the eye button on the folder.')
+}
+
 // ── Folder icons (per folder key) ─────────────────────────────────────────────
 const FOLDER_ICONS = {
   '00-project-information': ({ color, size }) => (
@@ -306,6 +320,7 @@ async function publishProgressReportToFolder({ reportId, projectId, projectName,
     file_name: fileName,
     file_size: blob.size,
     storage_path: path,
+    client_visible: true,        // the person pressed "Publish to client"
   })
   if (dbErr) {
     alert('Could not save file metadata: ' + dbErr.message)
@@ -614,7 +629,7 @@ function ViewToggle({ viewMode, setView }) {
 }
 
 // ── Bulk Bar ──────────────────────────────────────────────────────────────────
-function BulkBar({ selected, onZip, onMove, onClear, moveTargets }) {
+function BulkBar({ selected, onZip, onMove, onClear, onShow, moveTargets }) {
   const [showMove, setShowMove] = useState(false)
   const [movePos, setMovePos] = useState({ bottom: 80, left: 400 })
   if (!selected.size) return null
@@ -625,9 +640,11 @@ function BulkBar({ selected, onZip, onMove, onClear, moveTargets }) {
   }
   return (
     <>
-      <div style={{ position: 'fixed', bottom: 20, left: '50%', transform: 'translateX(-50%)', zIndex: 500, background: 'var(--accent)', color: '#fff', borderRadius: 'var(--radius)', padding: '10px 16px', display: 'flex', alignItems: 'center', gap: 10, boxShadow: '0 4px 24px rgba(0,0,0,0.3)', whiteSpace: 'nowrap' }}>
+      <div style={{ position: 'fixed', bottom: 20, left: '50%', transform: 'translateX(-50%)', zIndex: 500, background: 'var(--accent)', color: '#fff', borderRadius: 'var(--radius)', padding: '10px 16px', display: 'flex', alignItems: 'center', gap: 10, boxShadow: '0 4px 24px rgba(0,0,0,0.3)', whiteSpace: 'nowrap', flexWrap: 'wrap', justifyContent: 'center', maxWidth: 'calc(100vw - 24px)' }}>
         <span style={{ fontSize: 14, fontWeight: 600 }}>{selected.size} selected</span>
         <button onClick={onZip} style={{ fontSize: 13, lineHeight: '26px', padding: '0 12px', borderRadius: 'var(--radius)', border: '1px solid rgba(255,255,255,0.4)', background: 'transparent', color: '#fff', cursor: 'pointer' }}>↓ Download ZIP</button>
+        {onShow && <button onClick={() => onShow(true)} style={{ fontSize: 13, lineHeight: '26px', padding: '0 12px', borderRadius: 'var(--radius)', border: '1px solid rgba(255,255,255,0.4)', background: 'transparent', color: '#fff', cursor: 'pointer' }}>Show to client</button>}
+        {onShow && <button onClick={() => onShow(false)} style={{ fontSize: 13, lineHeight: '26px', padding: '0 12px', borderRadius: 'var(--radius)', border: '1px solid rgba(255,255,255,0.4)', background: 'transparent', color: '#fff', cursor: 'pointer' }}>Hide</button>}
         {onMove && <button onClick={openMove} style={{ fontSize: 13, lineHeight: '26px', padding: '0 12px', borderRadius: 'var(--radius)', border: '1px solid rgba(255,255,255,0.4)', background: showMove ? 'rgba(255,255,255,0.2)' : 'transparent', color: '#fff', cursor: 'pointer' }}>Move to ▾</button>}
         <button onClick={onClear} style={{ fontSize: 13, lineHeight: '26px', padding: '0 10px', borderRadius: 'var(--radius)', border: '1px solid rgba(255,255,255,0.4)', background: 'transparent', color: '#fff', cursor: 'pointer' }}>✕ Clear</button>
       </div>
@@ -663,15 +680,14 @@ function drawingLine(file) {
   return [d.number && `${d.number}${d.revision ? ' Rev ' + d.revision : ''}`, d.title, DISCIPLINE_LABEL[d.discipline] || d.discipline, d.originator, d.status].filter(Boolean).join(' · ')
 }
 
-function FileCard({ file, onPreview, onDelete, canDelete, selected, onSelect, onGenerateGantt }) {
+function FileCard({ file, onPreview, onDelete, canDelete, selected, onSelect, onGenerateGantt, clientSection }) {
   const [url, setUrl] = useState(null)
   const [confirmDel, setConfirmDel] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameVal, setRenameVal] = useState('')
-  // Visibility state — `client_visible` defaults to true (a file's column
-  // default at the DB level). We also default true here in case the row
-  // was inserted before the column existed (NULL → treat as visible).
-  const [clientVisible, setClientVisible] = useState(file.client_visible ?? true)
+  // New files are hidden from the client until someone shows them (063).
+  const [clientVisible, setClientVisible] = useState(file.client_visible ?? false)
+  useEffect(() => { setClientVisible(file.client_visible ?? false) }, [file.client_visible])
   const [togglingVisible, setTogglingVisible] = useState(false)
   const { isImage, isPdf } = fileTypeInfo(file.file_name, file.file_type)
 
@@ -696,10 +712,7 @@ function FileCard({ file, onPreview, onDelete, canDelete, selected, onSelect, on
     const newValue = !clientVisible
     setClientVisible(newValue)
     try {
-      const { error } = await supabase.from('project_doc_files')
-        .update({ client_visible: newValue })
-        .eq('id', file.id)
-      if (error) throw error
+      await setShownToClient([file.id], newValue)
       file.client_visible = newValue  // mutate local prop so reload isn't required
     } catch (err) {
       setClientVisible(!newValue)
@@ -724,14 +737,14 @@ function FileCard({ file, onPreview, onDelete, canDelete, selected, onSelect, on
           transition: 'border .1s, opacity .1s',
           // Reduced opacity makes hidden files visually distinct in CRM
           // without requiring users to hover or read text.
-          opacity: clientVisible ? 1 : 0.55,
+          opacity: clientVisible || !clientSection ? 1 : 0.75,
         }}>
         <div onClick={e => { e.stopPropagation(); onSelect(file.id) }}
           style={{ position: 'absolute', top: 6, left: 6, zIndex: 1, width: 18, height: 18, borderRadius: 4, border: '2px solid ' + (selected ? 'var(--accent)' : 'rgba(255,255,255,0.4)'), background: selected ? 'var(--accent)' : 'rgba(0,0,0,0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
           {selected && <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>}
         </div>
         {/* "Hidden" badge — overlay on the thumbnail when not visible to client */}
-        {!clientVisible && (
+        {!clientVisible && clientSection && (
           <div style={{
             position: 'absolute', top: 6, right: 28, zIndex: 2,
             background: 'rgba(0,0,0,0.7)', color: '#fff',
@@ -760,7 +773,7 @@ function FileCard({ file, onPreview, onDelete, canDelete, selected, onSelect, on
                   <div style={{ flex: 1, fontSize: 12, fontWeight: 500, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={[file.file_name, drawingLine(file), file.meta?.sender && 'from ' + file.meta.sender].filter(Boolean).join('\n')}>{file.file_name}</div>
                   {canDelete && (
                     <>
-                      <button onClick={toggleFileVisibility} disabled={togglingVisible}
+                      {clientSection && <button onClick={toggleFileVisibility} disabled={togglingVisible}
                         title={clientVisible ? 'Visible to client — click to hide' : 'Hidden from client — click to show'}
                         style={{
                           flexShrink: 0, cursor: 'pointer',
@@ -780,7 +793,7 @@ function FileCard({ file, onPreview, onDelete, canDelete, selected, onSelect, on
                             <line x1="1" y1="1" x2="23" y2="23"/>
                           </svg>
                         )}
-                      </button>
+                      </button>}
                       <button onClick={e => { e.stopPropagation(); setRenameVal(file.file_name); setRenaming(true) }} title="Rename"
                         style={{ flexShrink: 0, cursor: 'pointer', background: 'var(--surface2)', border: '0.5px solid var(--border)', borderRadius: 4, padding: '2px 4px', display: 'inline-flex', alignItems: 'center' }}>
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#448a40" strokeWidth="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -796,6 +809,12 @@ function FileCard({ file, onPreview, onDelete, canDelete, selected, onSelect, on
             {url && <button onClick={e => { e.stopPropagation(); triggerDownload(url, file.file_name) }} style={{ flex: 1, fontSize: 11, lineHeight: '22px', padding: 0, border: '0.5px solid var(--border)', borderRadius: 4, background: 'transparent', cursor: 'pointer', color: 'var(--text2)' }}>↓</button>}
             {canDelete && <button onClick={e => { e.stopPropagation(); setConfirmDel(true) }} style={{ fontSize: 11, lineHeight: '22px', padding: '0 6px', border: '0.5px solid var(--red-border)', borderRadius: 4, background: 'transparent', cursor: 'pointer', color: 'var(--red)' }}>✕</button>}
           </div>
+          {clientSection && canDelete && !clientVisible && (
+            <button onClick={toggleFileVisibility} disabled={togglingVisible}
+              style={{ marginTop: 4, width: '100%', fontSize: 11, lineHeight: '22px', padding: 0, border: '0.5px solid #448a40', borderRadius: 4, background: 'transparent', cursor: 'pointer', color: '#448a40', fontWeight: 600 }}>
+              Show to client
+            </button>
+          )}
           {onGenerateGantt && isPdf && (
             <button onClick={e => { e.stopPropagation(); onGenerateGantt(file) }}
               title="Use AI to extract tasks from this PDF and load them into the Live Gantt editor"
@@ -812,12 +831,13 @@ function FileCard({ file, onPreview, onDelete, canDelete, selected, onSelect, on
 }
 
 // ── File List Row (list view) ─────────────────────────────────────────────────
-function FileListRow({ file, onPreview, onDelete, canDelete, selected, onSelect }) {
+function FileListRow({ file, onPreview, onDelete, canDelete, selected, onSelect, clientSection }) {
   const [url, setUrl] = useState(null)
   const [confirmDel, setConfirmDel] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameVal, setRenameVal] = useState('')
-  const [clientVisible, setClientVisible] = useState(file.client_visible ?? true)
+  const [clientVisible, setClientVisible] = useState(file.client_visible ?? false)
+  useEffect(() => { setClientVisible(file.client_visible ?? false) }, [file.client_visible])
   const [togglingVisible, setTogglingVisible] = useState(false)
   const { isWord, isExcel, isPpt, isPdf, isImage } = fileTypeInfo(file.file_name, file.file_type)
   const iconColor = isPdf ? '#E24B4A' : isWord ? '#1B5EAE' : isExcel ? '#1D7B45' : isPpt ? '#C55A25' : isImage ? '#448a40' : '#888'
@@ -842,10 +862,7 @@ function FileListRow({ file, onPreview, onDelete, canDelete, selected, onSelect 
     const newValue = !clientVisible
     setClientVisible(newValue)
     try {
-      const { error } = await supabase.from('project_doc_files')
-        .update({ client_visible: newValue })
-        .eq('id', file.id)
-      if (error) throw error
+      await setShownToClient([file.id], newValue)
       file.client_visible = newValue
     } catch (err) {
       setClientVisible(!newValue)
@@ -870,7 +887,7 @@ function FileListRow({ file, onPreview, onDelete, canDelete, selected, onSelect 
           background: 'var(--surface)',
           cursor: renaming ? 'default' : 'grab',
           transition: 'border .1s, opacity .1s',
-          opacity: clientVisible ? 1 : 0.55,
+          opacity: clientVisible || !clientSection ? 1 : 0.75,
         }}>
         <div onClick={e => { e.stopPropagation(); onSelect(file.id) }}
           style={{ width: 16, height: 16, borderRadius: 3, border: '2px solid ' + (selected ? 'var(--accent)' : 'rgba(255,255,255,0.3)'), background: selected ? 'var(--accent)' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}>
@@ -890,7 +907,7 @@ function FileListRow({ file, onPreview, onDelete, canDelete, selected, onSelect 
               <div onClick={() => onPreview ? onPreview(file, url) : null} style={{ cursor: 'pointer' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)', wordBreak: 'break-word', lineHeight: '1.3', flex: 1 }}>{file.file_name}</div>
-                  {!clientVisible && (
+                  {!clientVisible && clientSection && (
                     <span style={{
                       fontSize: 10, fontWeight: 600, padding: '1px 5px',
                       borderRadius: 3, background: 'rgba(0,0,0,0.4)', color: '#fff',
@@ -899,7 +916,7 @@ function FileListRow({ file, onPreview, onDelete, canDelete, selected, onSelect 
                   )}
                   {canDelete && (
                     <>
-                      <button onClick={toggleFileVisibility} disabled={togglingVisible}
+                      {clientSection && <button onClick={toggleFileVisibility} disabled={togglingVisible}
                         title={clientVisible ? 'Visible to client — click to hide' : 'Hidden from client — click to show'}
                         style={{
                           flexShrink: 0, cursor: 'pointer',
@@ -919,7 +936,7 @@ function FileListRow({ file, onPreview, onDelete, canDelete, selected, onSelect 
                             <line x1="1" y1="1" x2="23" y2="23"/>
                           </svg>
                         )}
-                      </button>
+                      </button>}
                       <button onClick={e => { e.stopPropagation(); setRenameVal(file.file_name); setRenaming(true) }} title="Rename"
                         style={{ flexShrink: 0, cursor: 'pointer', background: 'var(--surface2)', border: '0.5px solid var(--border)', borderRadius: 4, padding: '2px 4px', display: 'inline-flex', alignItems: 'center' }}>
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#448a40" strokeWidth="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -934,6 +951,7 @@ function FileListRow({ file, onPreview, onDelete, canDelete, selected, onSelect 
           }
         </div>
         <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+          {clientSection && canDelete && !clientVisible && <button onClick={toggleFileVisibility} disabled={togglingVisible} style={{ fontSize: 11, lineHeight: '22px', padding: '0 7px', border: '0.5px solid #448a40', borderRadius: 4, background: 'transparent', cursor: 'pointer', color: '#448a40', fontWeight: 600, whiteSpace: 'nowrap' }}>Show to client</button>}
           {url && <button onClick={e => { e.stopPropagation(); onPreview ? onPreview(file, url) : window.open(url, '_blank') }} style={{ fontSize: 11, lineHeight: '22px', padding: '0 7px', border: '0.5px solid var(--border)', borderRadius: 4, background: 'transparent', cursor: 'pointer', color: 'var(--text2)' }}>View</button>}
           {url && <button onClick={e => { e.stopPropagation(); triggerDownload(url, file.file_name) }} style={{ fontSize: 11, lineHeight: '22px', padding: '0 7px', border: '0.5px solid var(--border)', borderRadius: 4, background: 'transparent', cursor: 'pointer', color: 'var(--text2)' }}>↓</button>}
           {canDelete && <button onClick={e => { e.stopPropagation(); setConfirmDel(true) }} style={{ fontSize: 11, lineHeight: '22px', padding: '0 7px', border: '0.5px solid var(--red-border)', borderRadius: 4, background: 'transparent', cursor: 'pointer', color: 'var(--red)' }}>✕</button>}
@@ -945,7 +963,7 @@ function FileListRow({ file, onPreview, onDelete, canDelete, selected, onSelect 
 }
 
 // ── Files Grid (shared renderer) ─────────────────────────────────────────────
-function FilesGrid({ files, viewMode, onPreview, canManage, onDelete, selected, onSelect, onDrop, onUpload, onGenerateGantt }) {
+function FilesGrid({ files, viewMode, onPreview, canManage, onDelete, selected, onSelect, onDrop, onUpload, onGenerateGantt, clientSection }) {
   if (!files.length) return null
   // Wrap onPreview so each leaf click also includes the surrounding files
   // list (for the lightbox's flick-through navigation). Drops the stale url
@@ -956,7 +974,7 @@ function FilesGrid({ files, viewMode, onPreview, canManage, onDelete, selected, 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         {files.map(f => (
           <FileListRow key={f.id} file={f} onPreview={previewWithList} canDelete={canManage} onDelete={onDelete}
-            selected={selected.has(f.id)} onSelect={onSelect} />
+            selected={selected.has(f.id)} onSelect={onSelect} clientSection={clientSection} />
         ))}
       </div>
     )
@@ -965,7 +983,7 @@ function FilesGrid({ files, viewMode, onPreview, canManage, onDelete, selected, 
     <div style={{ display: 'grid', gridTemplateColumns: viewMode === 'compact' ? 'repeat(auto-fill, minmax(110px, 1fr))' : 'repeat(auto-fill, minmax(150px, 1fr))', gap: viewMode === 'compact' ? 6 : 8 }}>
       {files.map(f => (
         <FileCard key={f.id} file={f} onPreview={previewWithList} canDelete={canManage} onDelete={onDelete}
-          selected={selected.has(f.id)} onSelect={onSelect} onGenerateGantt={onGenerateGantt} />
+          selected={selected.has(f.id)} onSelect={onSelect} onGenerateGantt={onGenerateGantt} clientSection={clientSection} />
       ))}
       {canManage && (
         <label onDragOver={e => e.preventDefault()} onDrop={onDrop}
@@ -1026,6 +1044,7 @@ function FolderPicker({ projectId, sectionKey, selfKey, mode, onPick, onCancel }
 }
 
 function SubfolderSection({ projectId, projectName, folder, subfolder, canManage, viewMode, onPreview, onReload, depth = 0, treeVersion, refreshTree, portalTileRoot = null, parentKey = null, customIndex = null, customCount = 0 }) {
+  const clientSection = inClientSection(folder.key, subfolder.key === 'cff-archive' ? 'cff' : portalTileRoot)   // can the client portal show files here?
   const [open, setOpen] = useState(false)
   const [files, setFiles] = useState([])
   const [childFolders, setChildFolders] = useState([])
@@ -1251,21 +1270,22 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
     const fileArr = Array.from(fileList)
     setUploading(true)
     setUploadProgress({ active: true, files: fileArr.map(f => f.name), current: 0, total: fileArr.length, errors: [] })
-    const errors = []
+    const errors = [], newIds = []
     for (let i = 0; i < fileArr.length; i++) {
       const file = fileArr[i]
       setUploadProgress(prev => ({ ...prev, current: i }))
       const path = `projects/${projectId}/${folder.key}/${subfolder.key}/${Date.now()}-${sanitizeStorageName(file.name)}`
       const { error } = await supabase.storage.from('project-docs').upload(path, file)
       if (error) { console.error('Upload failed:', error.message); errors.push(file.name); continue }
-      const { error: dbErr } = await supabase.from('project_doc_files').insert({
+      const { data: row, error: dbErr } = await supabase.from('project_doc_files').insert({
         project_id: projectId, folder_key: folder.key, subfolder_key: subfolder.key,
         file_name: file.name, file_size: file.size, storage_path: path,
-      })
+      }).select('id').single()
       if (dbErr) console.error('DB insert failed:', dbErr.message)
+      if (row) newIds.push(row.id)
     }
     setUploading(false)
-    setUploadProgress({ active: false, files: fileArr.map(f => f.name), current: fileArr.length, total: fileArr.length, errors })
+    setUploadProgress({ active: false, files: fileArr.map(f => f.name), current: fileArr.length, total: fileArr.length, errors, shareIds: clientSection ? newIds : [] })
     loadFiles()
     refreshTree?.()          // folder counts above follow
   }
@@ -1376,6 +1396,13 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
     setZipProgress(null)
   }
 
+  async function showUploaded(ids) {
+    try { await setShownToClient(ids, true); loadFiles(); refreshTree?.() } catch (e) { alert('Could not show to client: ' + e.message) }
+  }
+  async function bulkShow(show) {
+    try { await setShownToClient([...selected], show); setSelected(new Set()); loadFiles() } catch (e) { alert('Could not update visibility: ' + e.message) }
+  }
+
   async function bulkZip() {
     const chosen = files.filter(f => selected.has(f.id))
     if (!chosen.length) return
@@ -1426,7 +1453,7 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
       // silently with no loading bar.
       const dropFiles = drop.files
       setUploadProgress({ active: true, files: dropFiles.map(x => x.file.name), current: 0, total: dropFiles.length, errors: [] })
-      const folderErrors = []
+      const folderErrors = [], newIds = []
       for (let i = 0; i < dropFiles.length; i++) {
         const { file, path } = dropFiles[i]
         setUploadProgress(prev => ({ ...prev, current: i }))
@@ -1434,9 +1461,10 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
         const storagePath = `projects/${projectId}/${folder.key}/${sfKey}/${Date.now()}-${sanitizeStorageName(file.name)}`
         const { error } = await supabase.storage.from('project-docs').upload(storagePath, file)
         if (error) { folderErrors.push(file.name); continue }
-        await supabase.from('project_doc_files').insert({ project_id: projectId, folder_key: folder.key, subfolder_key: sfKey, file_name: file.name, file_size: file.size, storage_path: storagePath })
+        const { data: row } = await supabase.from('project_doc_files').insert({ project_id: projectId, folder_key: folder.key, subfolder_key: sfKey, file_name: file.name, file_size: file.size, storage_path: storagePath }).select('id').single()
+        if (row) newIds.push(row.id)
       }
-      setUploadProgress({ active: false, files: dropFiles.map(x => x.file.name), current: dropFiles.length, total: dropFiles.length, errors: folderErrors })
+      setUploadProgress({ active: false, files: dropFiles.map(x => x.file.name), current: dropFiles.length, total: dropFiles.length, errors: folderErrors, shareIds: clientSection ? newIds : [] })
       loadChildFolders(); loadFiles()
     } else {
       const f = drop.files.map(x => x.file)
@@ -1452,7 +1480,7 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
 
   return (
     <div style={{ marginBottom: 2 }}>
-      <UploadProgress uploadState={uploadProgress} />
+      <UploadProgress uploadState={uploadProgress} onShow={showUploaded} />
       <ZipProgressOverlay progress={zipProgress} />
       <div
         draggable={isCustom && !renaming && canManage}
@@ -1622,7 +1650,7 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
       {open && !isPhotosSubfolder && (
         <div onDragOver={e => e.preventDefault()} onDrop={onDrop}
           style={{ marginLeft: 14 + depth * 12, paddingLeft: 10, borderLeft: '1.5px solid ' + folder.color + '30', paddingTop: 6, paddingBottom: 6 }}>
-          <BulkBar selected={selected} onZip={bulkZip} onClear={() => setSelected(new Set())}
+          <BulkBar selected={selected} onShow={canManage && clientSection ? bulkShow : null} onZip={bulkZip} onClear={() => setSelected(new Set())}
             onMove={async (targetKey) => {
               for (const id of selected) await supabase.from('project_doc_files').update({ subfolder_key: targetKey || subfolder.key }).eq('id', id)
               setSelected(new Set()); loadFiles()
@@ -1729,7 +1757,7 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
             </label>
           ) : files.length > 0 ? (
             <FilesGrid files={files} viewMode={viewMode} onPreview={onPreview} canManage={canManage}
-              onDelete={deleteFile} selected={selected} onSelect={toggleSelect} onDrop={onDrop} onUpload={uploadFiles} />
+              onDelete={deleteFile} selected={selected} onSelect={toggleSelect} onDrop={onDrop} onUpload={uploadFiles} clientSection={clientSection} />
           ) : null}
         </div>
       )}
@@ -1770,6 +1798,7 @@ function SubfolderSection({ projectId, projectName, folder, subfolder, canManage
 
 // ── Prime Folder Section ──────────────────────────────────────────────────────
 function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddFolders, allFileCounts, onDeleteFolder, onRenameFolder, treeVersion, refreshTree }) {
+  const clientSection = inClientSection(folder.key, null)
   const [open, setOpen] = useState(false)
   const [subfolders, setSubfolders] = useState(folder.subfolders || [])
   const [showAddFolder, setShowAddFolder] = useState(false)
@@ -1938,21 +1967,22 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
     const fileArr = Array.from(fileList)
     setUploading(true)
     setUploadProgress({ active: true, files: fileArr.map(f => f.name), current: 0, total: fileArr.length, errors: [] })
-    const errors = []
+    const errors = [], newIds = []
     for (let i = 0; i < fileArr.length; i++) {
       const file = fileArr[i]
       setUploadProgress(prev => ({ ...prev, current: i }))
       const path = `projects/${projectId}/${folder.key}/${Date.now()}-${sanitizeStorageName(file.name)}`
       const { error } = await supabase.storage.from('project-docs').upload(path, file)
       if (error) { console.error('Upload failed:', error.message); errors.push(file.name); continue }
-      const { error: dbErr } = await supabase.from('project_doc_files').insert({
+      const { data: row, error: dbErr } = await supabase.from('project_doc_files').insert({
         project_id: projectId, folder_key: folder.key,
         file_name: file.name, file_size: file.size, storage_path: path,
-      })
+      }).select('id').single()
       if (dbErr) console.error('DB insert failed:', dbErr.message)
+      if (row) newIds.push(row.id)
     }
     setUploading(false)
-    setUploadProgress({ active: false, files: fileArr.map(f => f.name), current: fileArr.length, total: fileArr.length, errors })
+    setUploadProgress({ active: false, files: fileArr.map(f => f.name), current: fileArr.length, total: fileArr.length, errors, shareIds: clientSection ? newIds : [] })
     loadRootFiles()
     refreshTree?.()          // folder counts follow
   }
@@ -1993,6 +2023,13 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
       await downloadZip(zip, folder.label + '.zip', setZipProgress)
     } catch (e) { alert('Zip failed: ' + e.message); console.error(e) }
     setZipProgress(null)
+  }
+
+  async function showUploaded(ids) {
+    try { await setShownToClient(ids, true); loadRootFiles(); refreshTree?.() } catch (e) { alert('Could not show to client: ' + e.message) }
+  }
+  async function bulkShow(show) {
+    try { await setShownToClient([...selected], show); setSelected(new Set()); loadRootFiles() } catch (e) { alert('Could not update visibility: ' + e.message) }
   }
 
   async function bulkZip() {
@@ -2082,7 +2119,7 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
       }
       const dropFiles = drop.files
       setUploadProgress({ active: true, files: dropFiles.map(x => x.file.name), current: 0, total: dropFiles.length, errors: [] })
-      const folderErrors = []
+      const folderErrors = [], newIds = []
       for (let i = 0; i < dropFiles.length; i++) {
         const { file, path } = dropFiles[i]
         setUploadProgress(prev => ({ ...prev, current: i }))
@@ -2090,9 +2127,10 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
         const storagePath = `projects/${projectId}/${folder.key}/${sfKey || 'root'}/${Date.now()}-${sanitizeStorageName(file.name)}`
         const { error } = await supabase.storage.from('project-docs').upload(storagePath, file)
         if (error) { folderErrors.push(file.name); continue }
-        await supabase.from('project_doc_files').insert({ project_id: projectId, folder_key: folder.key, subfolder_key: sfKey, file_name: file.name, file_size: file.size, storage_path: storagePath })
+        const { data: row } = await supabase.from('project_doc_files').insert({ project_id: projectId, folder_key: folder.key, subfolder_key: sfKey, file_name: file.name, file_size: file.size, storage_path: storagePath }).select('id').single()
+        if (row) newIds.push(row.id)
       }
-      setUploadProgress({ active: false, files: dropFiles.map(x => x.file.name), current: dropFiles.length, total: dropFiles.length, errors: folderErrors })
+      setUploadProgress({ active: false, files: dropFiles.map(x => x.file.name), current: dropFiles.length, total: dropFiles.length, errors: folderErrors, shareIds: clientSection ? newIds : [] })
       loadCustomSubfolders(); loadRootFiles()
     } else {
       const f = drop.files.map(x => x.file)
@@ -2183,7 +2221,7 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
       }
       const dropFiles = drop.files
       setUploadProgress({ active: true, files: dropFiles.map(x => x.file.name), current: 0, total: dropFiles.length, errors: [] })
-      const folderErrors = []
+      const folderErrors = [], newIds = []
       for (let i = 0; i < dropFiles.length; i++) {
         const { file, path } = dropFiles[i]
         setUploadProgress(prev => ({ ...prev, current: i }))
@@ -2191,9 +2229,10 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
         const storagePath = `projects/${projectId}/${folder.key}/${sfKey || 'root'}/${Date.now()}-${sanitizeStorageName(file.name)}`
         const { error } = await supabase.storage.from('project-docs').upload(storagePath, file)
         if (error) { folderErrors.push(file.name); continue }
-        await supabase.from('project_doc_files').insert({ project_id: projectId, folder_key: folder.key, subfolder_key: sfKey, file_name: file.name, file_size: file.size, storage_path: storagePath })
+        const { data: row } = await supabase.from('project_doc_files').insert({ project_id: projectId, folder_key: folder.key, subfolder_key: sfKey, file_name: file.name, file_size: file.size, storage_path: storagePath }).select('id').single()
+        if (row) newIds.push(row.id)
       }
-      setUploadProgress({ active: false, files: dropFiles.map(x => x.file.name), current: dropFiles.length, total: dropFiles.length, errors: folderErrors })
+      setUploadProgress({ active: false, files: dropFiles.map(x => x.file.name), current: dropFiles.length, total: dropFiles.length, errors: folderErrors, shareIds: clientSection ? newIds : [] })
       loadCustomSubfolders(); loadRootFiles()
     } else {
       const f = drop.files.map(x => x.file)
@@ -2211,7 +2250,7 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
 
   return (
     <div style={{ marginBottom: 12 }}>
-      <UploadProgress uploadState={uploadProgress} />
+      <UploadProgress uploadState={uploadProgress} onShow={showUploaded} />
       <ZipProgressOverlay progress={zipProgress} />
       {/* Folder header */}
       <div className="folder-head" onClick={() => setOpen(o => !o)} onDragOver={e => e.preventDefault()} onDrop={onDropFolder}
@@ -2429,7 +2468,7 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
             </div>
           )}
 
-          <BulkBar selected={selected} onZip={bulkZip} onClear={() => setSelected(new Set())}
+          <BulkBar selected={selected} onShow={canManage && clientSection ? bulkShow : null} onZip={bulkZip} onClear={() => setSelected(new Set())}
             onMove={async (targetKey) => {
               for (const id of selected) await supabase.from('project_doc_files').update({ subfolder_key: targetKey }).eq('id', id)
               setSelected(new Set()); loadRootFiles()
@@ -2468,7 +2507,7 @@ function PrimeFolderSection({ projectId, projectName, folder, canManage, canAddF
               )}
               <FilesGrid files={files} viewMode={viewMode} onPreview={openPreview} canManage={canManage}
                 onDelete={deleteFile} selected={selected} onSelect={toggleSelect} onDrop={onDropBody} onUpload={uploadToFolder}
-                onGenerateGantt={folder.key === '06-project-programme' ? generateGanttFromPdf : null} />
+                onGenerateGantt={folder.key === '06-project-programme' ? generateGanttFromPdf : null} clientSection={clientSection} />
             </div>
           )}
 
