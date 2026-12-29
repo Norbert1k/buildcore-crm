@@ -241,7 +241,7 @@ async function match(until: number) {
   const lib = await page(() => sb.from("product_sheets").select("id, maker, title, status, safety, search, reading, created_at").in("status", ["approved", "to_check"]).order("created_at"))
   if (!lib.length) return 0
   // Sheets already used on jobs come first, so two editions of one manual don't both get filed
-  const { data: uses } = await sb.from("job_sheets").select("sheet_id").limit(5000)
+  const uses = await page(() => sb.from("job_sheets").select("sheet_id").order("project_id").order("sheet_id"))
   const used = new Map<string, number>(); for (const u of arr(uses)) used.set(u.sheet_id, (used.get(u.sheet_id) || 0) + 1)
   const seenIn = new Map<string, number>()
   for (const s of lib as any[]) { s._t = toks(s.search); s._f = flat(s.search); s._at = String(s.reading?.read_at || s.created_at); s._u = used.get(s.id) || 0; for (const w of s._t) seenIn.set(w, (seenIn.get(w) || 0) + 1) }
@@ -473,7 +473,7 @@ async function prepareRequests() {
   const soon = (p: any) => p?.status === "active" && p?.end_date && (new Date(p.end_date).getTime() - Date.now()) / 864e5 <= 90
 
   // Subcontractors: jobs finishing within 90 days, or where their own work is complete
-  const { data: got } = await sb.from("hs_files").select("project_id, ai").not("ai", "is", null).limit(3000)
+  const got = await page(() => sb.from("hs_files").select("project_id, ai").not("ai", "is", null).order("id"))
   for (const x of arr(ps).filter((x: any) => x.category === "contractual_work")) {
     const p: any = job.get(x.project_id), s: any = arr(subs).find((q: any) => q.id === x.subcontractor_id)
     if (!p || !s || !(soon(p) || x.completed_on || x.status === "completed")) continue

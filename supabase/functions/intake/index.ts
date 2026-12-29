@@ -480,7 +480,7 @@ const cacheNote = () => {
 
 // Big PDFs are opened one at a time across the workers (pdf-lib needs a lot of memory)
 let heavyLock: Promise<unknown> = Promise.resolve()
-async function readWithClaude(system: string, item: any, bytes: Uint8Array, hint = "", light = false, model = MODEL) {
+async function readWithClaude(system: string, item: any, bytes: Uint8Array, hint = "", light = false, model = MODEL, effort: string | null = null) {
   const isPdf = extOf(item.file_name) === "pdf" || item.mime_type === "application/pdf"
   const parts = isPdf && !light && bytes.length > 4_000_000
     ? await (heavyLock = heavyLock.then(() => contentFor(item.file_name, item.mime_type || "", bytes), () => contentFor(item.file_name, item.mime_type || "", bytes))) as any[]
@@ -493,7 +493,7 @@ async function readWithClaude(system: string, item: any, bytes: Uint8Array, hint
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
     body: JSON.stringify({
-      model, max_tokens: 8000,
+      model, max_tokens: 8000, ...(effort && !/haiku-4|sonnet-4/.test(model) ? { output_config: { effort } } : {}),
       // The job/subcontractor lists are the same for every file in a run → cached
       system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content }],
@@ -930,7 +930,7 @@ async function findDatasheets(limit = 4) {
 // (delivery address, site, order ref). Nothing is written to Xero; invoices
 // still never go into the CRM — only the products are noted per job.
 const XERO_FROM = "2026-01-01"             // older bills aren't read
-const XERO_PER_RUN = 8                     // invoices read per run (hourly)
+const XERO_PER_RUN = 16                    // invoices read per run (hourly), two at a time
 const NOT_GOODS = /\b(fuel|fuels|petrol|diesel|esso|shell|bp|hotel|hotels|travelodge|premier inn|parking|crossing|toll|tfl|congestion|ulez|trainline|uber|hmrc|bank|accountants?|software|subscription|vodafone|o2|insurance|restaurant|cafe)\b/i
 
 async function xeroCall(body: any) {
@@ -969,28 +969,34 @@ async function xeroRun(limit = XERO_PER_RUN, force = false) {
   }
 
   // 2. Bills whose supplier invoice hasn't been read yet (newest first)
-  const { data: reads } = await sb.from("xero_bill_reads").select("xero_invoice_id, status, attempts").limit(20000)
+  // Every row, page by page: a plain query stops at 1,000 and the same bills would be read again and again
+  const reads = await allRows(() => sb.from("xero_bill_reads").select("xero_invoice_id, status, attempts").order("xero_invoice_id"))
   const seen = new Set((reads || []).filter((r: any) => r.status !== "error" || r.attempts >= 3).map((r: any) => r.xero_invoice_id))
   const tries = new Map((reads || []).map((r: any) => [r.xero_invoice_id, r.attempts || 0]))
-  const { data: bills } = await sb.from("xero_bills")
+  const bills = await allRows(() => sb.from("xero_bills")
     .select("xero_invoice_id, invoice_number, reference, contact_name, date, total, has_att:raw_payload->HasAttachments")
-    .gte("date", XERO_FROM).order("date", { ascending: false }).limit(3000)
-  const todo = ((bills || []) as any[]).filter(b => !seen.has(b.xero_invoice_id)).slice(0, 80)
+    .gte("date", XERO_FROM).order("date", { ascending: false }).order("xero_invoice_id"))
+  const unread = bills.filter(b => !seen.has(b.xero_invoice_id))
+  const todo = unread.slice(0, 150)
   if (!todo.length) return { ok: true, read: 0, left: 0, note: sync || "All Xero bills read" }
 
-  const { data: lineRows } = await sb.from("xero_bill_lines").select("xero_invoice_id, description, tracking_codes")
-    .in("xero_invoice_id", todo.map(b => b.xero_invoice_id))
-  const linesOf = (id: string) => ((lineRows || []) as any[]).filter(l => l.xero_invoice_id === id)
+  const lineRows: any[] = []
+  for (let k = 0; k < todo.length; k += 50) lineRows.push(...await allRows(() => sb.from("xero_bill_lines").select("xero_invoice_id, description, tracking_codes")
+    .in("xero_invoice_id", todo.slice(k, k + 50).map(b => b.xero_invoice_id)).order("xero_invoice_id").order("id")))
+  const linesOf = (id: string) => lineRows.filter(l => l.xero_invoice_id === id)
   const save = (b: any, patch: any) => sb.from("xero_bill_reads").upsert({ xero_invoice_id: b.xero_invoice_id, read_at: new Date().toISOString(), ...patch }, { onConflict: "xero_invoice_id" })
 
   const ctx = await loadContext()
   const system = systemPrompt(ctx)
-  let read = 0, noted = 0, skipped = 0, refiled = 0
-  for (const b of todo) {
-    if (read >= limit || Date.now() - started > 95_000) break
+  let read = 0, noted = 0, skipped = 0, refiled = 0, begun = 0, stop = ""
+  await Promise.all([0, 1].map(async () => {
+  while (todo.length) {
+    if (stop || begun >= limit || Date.now() - started > 90_000) break
+    const b = todo.shift()!
     const lines = linesOf(b.xero_invoice_id)
     if (!billIsGoods(b, lines)) { await save(b, { status: "skipped", note: "Not materials (labour, hire, fuel, travel…)" }); skipped++; continue }
     if (b.has_att === false) { await save(b, { status: "no_attachment" }); skipped++; continue }
+    begun++
     try {
       const r = await xeroCall({ mode: "attachment", invoice_id: b.xero_invoice_id })
       if (r.status === 404) { await save(b, { status: "no_attachment" }); skipped++; continue }
@@ -1003,7 +1009,7 @@ async function xeroRun(limit = XERO_PER_RUN, force = false) {
       const hint = `This is the supplier's invoice attached to a bill in CCG's Xero: ${b.contact_name || "supplier"} ${b.invoice_number || ""}, dated ${b.date}, £${b.total ?? "?"}${b.reference ? `, reference "${b.reference}"` : ""}.` +
         (notes ? `\nBookkeeping notes on the bill: ${notes}` : "") +
         `\nThe job is usually shown by the delivery / site address, a site or job name, or an order reference. List every product on it.`
-      const g = await readWithClaude(system, item, bytes, hint)
+      const g = await readWithClaude(system, item, bytes, hint, false, MODEL, "low")
       read++
       const project = ctx.projects.find((p: any) => p.id === g.project_id) || null
       const pc = project ? (num(g.project_confidence) ?? 0) : 0
@@ -1018,11 +1024,14 @@ async function xeroRun(limit = XERO_PER_RUN, force = false) {
       await save(b, { status: !products.length ? "no_products" : (project && pc >= 0.7) ? "read" : "no_job",
         project_id: project?.id || null, confidence: pc, summary: g.summary || null, products, attempts: (tries.get(b.xero_invoice_id) || 0) + 1, note: g.reason || null })
     } catch (e) {
+      // Busy, out of credit, or the model name is wrong: not this bill's fault, so it isn't counted against it
+      if (/rate limit|Claude (404|429|5\d\d)|credit balance|overloaded|Xero (429|5\d\d)/i.test(String((e as Error).message || e))) { stop = String((e as Error).message || e).slice(0, 120); break }
       await save(b, { status: "error", attempts: (tries.get(b.xero_invoice_id) || 0) + 1, note: String((e as Error).message || e).slice(0, 300) })
     }
   }
-  const left = Math.max(0, ((bills || []) as any[]).filter(b => !seen.has(b.xero_invoice_id)).length - read - skipped)
-  return { ok: true, read, skipped, noted, refiled, left, note: [sync, `${read} Xero invoice${read === 1 ? "" : "s"} read · ${noted} item${noted === 1 ? "" : "s"} noted${refiled ? ` · ${refiled} datasheet${refiled === 1 ? "" : "s"} matched` : ""} · ${left} to go`].filter(Boolean).join(" · ") }
+  }))
+  const left = Math.max(0, unread.length - read - skipped)
+  return { ok: true, read, skipped, noted, refiled, left, note: [sync, `${read} Xero invoice${read === 1 ? "" : "s"} read · ${noted} item${noted === 1 ? "" : "s"} noted${refiled ? ` · ${refiled} datasheet${refiled === 1 ? "" : "s"} matched` : ""} · ${left} to go`, stop && `Stopped early: ${stop}`].filter(Boolean).join(" · ") }
 }
 
 // ─── Job diary ───────────────────────────────────────────────────────────────
@@ -2600,7 +2609,7 @@ Deno.serve(async (req) => {
     if (action === "xero") return json(await xeroRun(cron ? Math.min(XERO_PER_RUN, num(body?.max) ?? XERO_PER_RUN) : 3, cron && body?.force === true))
     if (action === "xero_status") {
       const st = await (await xeroCall({ mode: "status" })).json().catch(() => ({}))
-      const { data: rs } = await sb.from("xero_bill_reads").select("status").limit(20000)
+      const rs = await allRows(() => sb.from("xero_bill_reads").select("status").order("xero_invoice_id"))
       const reads: Record<string, number> = {}
       for (const r of (rs || []) as any[]) reads[r.status] = (reads[r.status] || 0) + 1
       return json({ connected: !!st.connected, tenant: st.tenant || null, attachments: !!st.attachments, last_sync: st.last_sync || null, reads })
