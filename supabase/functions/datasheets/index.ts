@@ -422,6 +422,9 @@ const OWES: [RegExp, string[]][] = [
   [/surfac|tarmac|groundwork|piling/i, ["As-built drawings and levels", "Material certificates and test results"]],
 ]
 const HELD: Record<string, string> = { garrodconstruction: "Final account in dispute: documents were already asked for by 4 January. Norbert decides if this goes." }
+const ACCOUNTS = /^(invoices?|accounts?|credit|creditcontrol|remittances?|finance|payments?|customer\.?accounts?|purchase\.?ledger|sales\.?ledger)[^@]*@/i
+// Bought in, but nobody puts a datasheet for it in a building's manual
+const SMALL = /plywood|\bply\b|\bosb|timber|joist|\bcls\b|\bmdf\b|skirting|architrave|moulding|dado|sealant|silicone|grip ?fill|\bcaulk|gasket|\bbolts?\b|\bbush\b|\bsign\b|rebar|commissioning on site|trash|waste container|joint strip|\btrim\b|\blead\b.*(roll|code|\bm\b)|code \d lead|cast lead/i
 const BANK = new Set(["2027-01-01", "2027-03-26", "2027-03-29", "2027-05-03", "2027-05-31", "2027-08-30", "2027-12-27", "2027-12-28"])
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date())
 const isEmail = (e: unknown) => /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(String(e || "").trim())
@@ -445,7 +448,7 @@ async function prepareRequests() {
   const [{ data: st }, { data: jobs }, { data: people }, { data: subs }, { data: ps }, { data: sups }, { data: had }] = await Promise.all([
     sb.from("datasheet_settings").select("*").eq("id", 1).single(), sb.from("projects").select("id, project_name, postcode, end_date, status, project_manager_id, project_director_id"),
     sb.from("profiles").select("id, email"), sb.from("subcontractors").select("id, company_name, contact_name, email, trade"), sb.from("project_subcontractors").select("project_id, subcontractor_id, category, status, trade_on_project, completed_on"),
-    sb.from("suppliers").select("id, company_name, contact_name, email"), sb.from("doc_requests").select("id, project_id, kind, company_key, status, times, sent_at, asked")])
+    sb.from("suppliers").select("id, company_name, contact_name, email"), sb.from("doc_requests").select("id, project_id, kind, company_key, status, times, sent_at, asked, changed_by")])
   const mail = new Map(arr(people).map((p: any) => [p.id, String(p.email || "").toLowerCase()]))
   const job = new Map(arr(jobs).map((p: any) => [p.id, p]))
   const copy = (p: any) => [...new Set([mail.get(p.project_manager_id), mail.get(p.project_director_id), ...arr(st.always_cc).map((x: string) => x.toLowerCase())].filter(isEmail))] as string[]
@@ -456,14 +459,14 @@ async function prepareRequests() {
   const save = async (r: any, p: any) => {
     wanted.add(key(r))
     const was: any = old.get(key(r))
-    if (was && was.status !== "queued") {
+    if (was && was.status !== "queued" && !(["held", "stopped"].includes(was.status) && !was.changed_by && !was.sent_at)) {
       // Asked before: only newly bought products, and not within two weeks of the last email
       if (r.kind !== "supplier" || !["sent", "received"].includes(was.status) || Date.now() - new Date(was.sent_at || 0).getTime() < 14 * 864e5) return false
       const fresh = r.items.filter((i: string) => !arr(was.asked).includes(i))
       if (!fresh.length) return false
       r = { ...r, items: fresh, times: 0 }
     }
-    const hold = HELD[r.company_key] || (!isEmail(r.to_email) ? "No email address on file: add one and release it" : null)
+    const hold = HELD[r.company_key] || (!isEmail(r.to_email) ? "No email address on file: add one and release it" : ACCOUNTS.test(r.to_email) ? "This is their accounts address: add someone technical or in sales, then release it" : null)
     const row = { ...r, cc: copy(p), reply_to: reply(p), subject: `${r.kind === "supplier" ? "Datasheets" : "Handover documents"} needed: ${String(p.project_name).trim()}`, body: letter(r, p, 0), status: hold ? "held" : "queued", note: hold, send_on: st.emails_from > today() ? st.emails_from : today(), updated_at: now() }
     const { error } = was ? await sb.from("doc_requests").update(row).eq("id", was.id).is("changed_by", null) : await sb.from("doc_requests").insert(row)
     if (error) console.warn("request", error.message)
@@ -472,6 +475,7 @@ async function prepareRequests() {
   let n = 0
   const soon = (p: any) => p?.status === "active" && p?.end_date && (new Date(p.end_date).getTime() - Date.now()) / 864e5 <= 90
 
+  const asked = new Set<string>()
   // Subcontractors: jobs finishing within 90 days, or where their own work is complete
   const got = await page(() => sb.from("hs_files").select("project_id, ai").not("ai", "is", null).order("id"))
   for (const x of arr(ps).filter((x: any) => x.category === "contractual_work")) {
@@ -484,23 +488,31 @@ async function prepareRequests() {
     const certs = theirs.filter((h: any) => ["certificate", "test_report"].includes(h.ai.doc_type)).length, books = theirs.filter((h: any) => ["manual", "product_data"].includes(h.ai.doc_type)).length, warr = theirs.some((h: any) => /warranty|guarantee/.test(h.ai.doc_type))
     const special = OWES.find(([re]) => re.test(trade))?.[1] || []
     const items = [...special.filter(i => !(certs >= 3 && /certificate/i.test(i))), ...(books >= 3 ? [] : ["Datasheets for the products you installed", "Operation and maintenance instructions"]), ...(warr ? [] : ["Warranties and guarantees, with start dates"])]
+    if (items.length) asked.add(`${p.id}|${k}`)
     if (items.length && await save({ project_id: p.id, kind: "subcontractor", company: s.company_name.trim(), company_key: k, subcontractor_id: s.id, to_name: s.contact_name, to_email: tidy(s.email), items }, p)) n++
   }
 
   // Suppliers: products whose maker isn't known, or whose sheet couldn't be found after two tries
-  const rows = await page(() => sb.from("job_materials").select("project_id, supplier, product, code, need, datasheet_status").eq("purchased", true).not("supplier", "is", null).or("and(need.eq.ask,datasheet_status.eq.needed),and(need.eq.sheet,datasheet_status.eq.not_found)").order("supplier"))
+  const rows = await page(() => sb.from("job_materials").select("project_id, supplier, product, code, family, safety, need, datasheet_status").eq("purchased", true).not("supplier", "is", null).or("and(need.eq.ask,datasheet_status.eq.needed),and(need.eq.sheet,datasheet_status.eq.not_found)").order("supplier"))
   const g = new Map<string, any[]>()
-  for (const r of rows as any[]) { const k = `${r.project_id}|${coKey(r.supplier)}`; if (!g.has(k)) g.set(k, []); g.get(k)!.push(r) }
+  for (const r of (rows as any[]).filter(r => r.safety || !SMALL.test(r.product))) { const k = `${r.project_id}|${coKey(r.supplier)}`; if (!g.has(k)) g.set(k, []); g.get(k)!.push(r) }
   for (const [k, list] of g) {
     const [pid, ck] = k.split("|"), p: any = job.get(pid)
     if (!p || !ck) continue
     const hit = (a: any) => { const c = coKey(a.company_name); return c === ck || (Math.min(c.length, ck.length) >= 6 && (c.startsWith(ck) || ck.startsWith(c))) }
     const u: any = arr(sups).find(hit), s: any = u ? null : arr(subs).find(hit)
-    const items = [...new Map(list.map((r: any) => [flat(r.product).slice(0, 40), `${str(r.product, 110)}${r.code ? ` (${str(r.code, 30)})` : ""}`])).values()].slice(0, 40)
+    // Already asked as this job's subcontractor: that email covers their products too
+    if ([...asked].some(a => { const [q, c] = a.split("|"); return q === pid && (c === ck || (Math.min(c.length, ck.length) >= 5 && (c.startsWith(ck.slice(0, 10)) || ck.startsWith(c.slice(0, 10))))) })) continue
+    // "Carpet to flat 12", "Carpet to flat 13"… is one line, not twenty
+    const fam = new Map<string, any[]>()
+    for (const r of list) { const f = r.need === "ask" && r.family ? flat(r.family) : flat(r.product).slice(0, 40); if (!fam.has(f)) fam.set(f, []); fam.get(f)!.push(r) }
+    const one = (r: any) => `${str(r.product, 110)}${r.code ? ` (${str(r.code, 30)})` : ""}`
+    const items = [...fam.values()].flatMap(v => { const u = [...new Map(v.map(r => [flat(r.product), one(r)])).values()]; return u.length > 3 ? [`${str(v[0].family, 80)}: ${u.length} items, for example ${u[0]}`] : u }).slice(0, 40)
+    if (!isEmail(tidy((u || s)?.email)) && items.length < 3 && !list.some((r: any) => r.safety)) continue   // a one-off from Amazon isn't worth chasing
     if (await save({ project_id: pid, kind: "supplier", company: (u || s)?.company_name?.trim() || list[0].supplier, company_key: ck, supplier_id: u?.id || null, subcontractor_id: s?.id || null, to_name: (u || s)?.contact_name || null, to_email: tidy((u || s)?.email), items }, p)) n++
   }
   // Everything it would have asked for has turned up since: it doesn't go
-  for (const h of arr(had)) if (h.status === "queued" && !wanted.has(key(h))) await sb.from("doc_requests").update({ status: "stopped", note: "No longer needed: everything has been found", updated_at: now() }).eq("id", h.id).eq("status", "queued")
+  for (const h of arr(had)) if (["queued", "held"].includes(h.status) && !h.changed_by && !wanted.has(key(h))) await sb.from("doc_requests").update({ status: "stopped", note: "No longer needed", updated_at: now() }).eq("id", h.id).eq("status", h.status).is("changed_by", null)
   return n
 }
 
