@@ -102,11 +102,16 @@ const HANDOVER_TYPES = new Set(["product_datasheet", "om_manual", "warranty", "t
 // The Handover's folders (from HSHandover.jsx HS_STRUCTURE) — key → label
 const HANDOVER_FOLDERS: Record<string, string> = {"s1": "Section 1", "s2": "Section 2", "s3": "Section 3", "s3-1": "Section 3 › 3.1 As Built Drawings", "s3-1-01": "Section 3 › 3.1 As Built Drawings › 01. Superseded", "s3-1-02": "Section 3 › 3.1 As Built Drawings › 02. Unclassified", "s3-1-03": "Section 3 › 3.1 As Built Drawings › 03. Floor Plans", "s3-1-04": "Section 3 › 3.1 As Built Drawings › 04. Drawings", "s3-1-04-01": "Section 3 › 3.1 As Built Drawings › 04. Drawings › 01. Superseded", "s3-1-04-02": "Section 3 › 3.1 As Built Drawings › 04. Drawings › 02. Unclassified", "s3-1-04-03": "Section 3 › 3.1 As Built Drawings › 04. Drawings › 03. Fire Strategy", "s3-1-04-15": "Section 3 › 3.1 As Built Drawings › 04. Drawings › 04. Floor Plans", "s3-1-04-16": "Section 3 › 3.1 As Built Drawings › 04. Drawings › 05. Elevations", "s3-1-05": "Section 3 › 3.1 As Built Drawings › 05. General Drawings", "s3-1-05-02": "Section 3 › 3.1 As Built Drawings › 05. General Drawings › 01. Superseded", "s3-1-05-03": "Section 3 › 3.1 As Built Drawings › 05. General Drawings › 02. Unclassified", "s3-1-05-07": "Section 3 › 3.1 As Built Drawings › 05. General Drawings › 03. Windows", "s3-2": "Section 3 › 3.2 Soft & Hard Landscaping", "s3-3": "Section 3 › 3.3 Services Drawings", "s4": "Section 4", "s4-1": "Section 4 › 4.1 Schedule of Equipment", "s4-1-01": "Section 4 › 4.1 Schedule of Equipment › 01. Walls & Partitions", "s4-1-01-00": "Section 4 › 4.1 Schedule of Equipment › 01. Walls & Partitions › 01. Unclassified", "s4-1-02": "Section 4 › 4.1 Schedule of Equipment › 02. Doors", "s4-1-02-02": "Section 4 › 4.1 Schedule of Equipment › 02. Doors › 01. Ironmongery", "s4-1-02-03": "Section 4 › 4.1 Schedule of Equipment › 02. Doors › 02. Doors", "s4-1-04": "Section 4 › 4.1 Schedule of Equipment › 03. Roofing", "s4-1-05": "Section 4 › 4.1 Schedule of Equipment › 04. Radiators", "s4-1-05-02": "Section 4 › 4.1 Schedule of Equipment › 04. Radiators › 01. Bathrooms", "s4-1-06": "Section 4 › 4.1 Schedule of Equipment › 05. Plumbing", "s4-1-06-03": "Section 4 › 4.1 Schedule of Equipment › 05. Plumbing › 01. Gas Safe Certificates", "s4-1-07": "Section 4 › 4.1 Schedule of Equipment › 06. Electrical", "s4-1-09": "Section 4 › 4.1 Schedule of Equipment › 07. Insulation", "s4-1-11": "Section 4 › 4.1 Schedule of Equipment › 08. Bathrooms", "s4-1-14": "Section 4 › 4.1 Schedule of Equipment › 09. MVHR", "s4-1-16": "Section 4 › 4.1 Schedule of Equipment › 10. Flooring", "s4-1-18": "Section 4 › 4.1 Schedule of Equipment › 11. Lifts", "s4-1-18-01": "Section 4 › 4.1 Schedule of Equipment › 11. Lifts › 01. Maintenance Agreement", "s4-1-18-02": "Section 4 › 4.1 Schedule of Equipment › 11. Lifts › 02. Lift", "s4-1-18-02-01": "Section 4 › 4.1 Schedule of Equipment › 11. Lifts › 02. Lift › 01. Owner Manual", "s4-1-18-02-02": "Section 4 › 4.1 Schedule of Equipment › 11. Lifts › 02. Lift › 02. Declarations & Test Certs", "s4-1-18-02-03": "Section 4 › 4.1 Schedule of Equipment › 11. Lifts › 02. Lift › 03. Drawings", "s4-1-18-02-04": "Section 4 › 4.1 Schedule of Equipment › 11. Lifts › 02. Lift › 04. Service Contact Details", "s4-1-19": "Section 4 › 4.1 Schedule of Equipment › 12. Lighting", "s4-1-20": "Section 4 › 4.1 Schedule of Equipment › 13. Landscaping", "s4-1-23": "Section 4 › 4.1 Schedule of Equipment › 14. Windows", "s4-1-24": "Section 4 › 4.1 Schedule of Equipment › 15. Brickwork", "s4-1-25": "Section 4 › 4.1 Schedule of Equipment › 16. Kitchens", "s4-1-30": "Section 4 › 4.1 Schedule of Equipment › 17. Fire System", "s4-1-32": "Section 4 › 4.1 Schedule of Equipment › 18. Residents Information", "s4-1-34": "Section 4 › 4.1 Schedule of Equipment › 19. HVAC", "s5": "Section 5", "s5-1": "Section 5 › 5.1 Site Investigations, Environmental Reports & Soil Remediation", "s5-2": "Section 5 › 5.2 Site Waste Management Plan (Record Information)", "s6": "Section 6", "s6-1": "Section 6 › 6.1 Structural Designs - Principle", "s6-2": "Section 6 › 6.2 Structural Engineer", "s7": "Section 7", "s7-1": "Section 7 › 7.1 Services Overview", "s7-1-01": "Section 7 › 7.1 Services Overview › 01. As Built Drawings", "s7-1-01-01": "Section 7 › 7.1 Services Overview › 01. As Built Drawings › 01. Floor Plans", "s7-1-01-02": "Section 7 › 7.1 Services Overview › 01. As Built Drawings › 02. Roof", "s7-1-03": "Section 7 › 7.1 Services Overview › 02. Utilities", "s7-1-03-01": "Section 7 › 7.1 Services Overview › 02. Utilities › 01. Electrical", "s7-1-03-02": "Section 7 › 7.1 Services Overview › 02. Utilities › 02. Fibre", "s8": "Section 8", "s8-1": "Section 8 › 8.1 Residents Information Pack", "s8-2": "Section 8 › 8.2 Façade & Roof Maintenance Information", "s8-3": "Section 8 › 8.3 Cleaning and Maintenance", "s8-4": "Section 8 › 8.4 Catalogue - All", "s8-4-01": "Section 8 › 8.4 Catalogue - All › 01. Walls & Partitions", "s8-4-01-00": "Section 8 › 8.4 Catalogue - All › 01. Walls & Partitions › 01. Unclassified", "s8-4-02": "Section 8 › 8.4 Catalogue - All › 02. Doors", "s8-4-02-02": "Section 8 › 8.4 Catalogue - All › 02. Doors › 01. Ironmongery", "s8-4-02-03": "Section 8 › 8.4 Catalogue - All › 02. Doors › 02. Doors", "s8-4-04": "Section 8 › 8.4 Catalogue - All › 03. Roof", "s8-4-05": "Section 8 › 8.4 Catalogue - All › 04. Radiators", "s8-4-06": "Section 8 › 8.4 Catalogue - All › 05. Plumbing", "s8-4-06-03": "Section 8 › 8.4 Catalogue - All › 05. Plumbing › 01. Gas Safe Certificates", "s8-4-07": "Section 8 › 8.4 Catalogue - All › 06. Electrical", "s8-4-09": "Section 8 › 8.4 Catalogue - All › 07. Insulation", "s8-4-11": "Section 8 › 8.4 Catalogue - All › 08. Bathrooms", "s8-4-15": "Section 8 › 8.4 Catalogue - All › 09. MVHR", "s8-4-17": "Section 8 › 8.4 Catalogue - All › 10. Flooring", "s8-4-17-01": "Section 8 › 8.4 Catalogue - All › 10. Flooring › 01. Tiles", "s8-4-19": "Section 8 › 8.4 Catalogue - All › 11. Lifts", "s8-4-19-01": "Section 8 › 8.4 Catalogue - All › 11. Lifts › 01. Maintenance Agreement", "s8-4-19-02": "Section 8 › 8.4 Catalogue - All › 11. Lifts › 02. Lift", "s8-4-19-02-01": "Section 8 › 8.4 Catalogue - All › 11. Lifts › 02. Lift › 01. Owner Manual", "s8-4-19-02-02": "Section 8 › 8.4 Catalogue - All › 11. Lifts › 02. Lift › 02. Declarations & Test Certs", "s8-4-19-02-03": "Section 8 › 8.4 Catalogue - All › 11. Lifts › 02. Lift › 03. Drawings", "s8-4-19-02-04": "Section 8 › 8.4 Catalogue - All › 11. Lifts › 02. Lift › 04. Service Contact Details", "s8-4-20": "Section 8 › 8.4 Catalogue - All › 12. Lighting", "s8-4-21": "Section 8 › 8.4 Catalogue - All › 13. Landscaping", "s8-4-24": "Section 8 › 8.4 Catalogue - All › 14. Windows", "s8-4-25": "Section 8 › 8.4 Catalogue - All › 15. Brickwork", "s8-4-26": "Section 8 › 8.4 Catalogue - All › 16. Kitchens", "s8-4-31": "Section 8 › 8.4 Catalogue - All › 17. Fire System", "s8-4-31-01": "Section 8 › 8.4 Catalogue - All › 17. Fire System › 01. Data Sheets", "s8-4-33": "Section 8 › 8.4 Catalogue - All › 18. Residents Information", "s8-4-35": "Section 8 › 8.4 Catalogue - All › 19. HVAC", "s9": "Section 9", "s9-1": "Section 9 › 9.1 Commissioning Records (Part 1)", "s9-2": "Section 9 › 9.2 Commissioning Records (Part 2)", "s10": "Section 10", "s10-1": "Section 10 › 10.1 Operating Records", "s11": "Section 11", "s11-1": "Section 11 › 11.1 Building Control & Building Insurance", "s11-2": "Section 11 › 11.2 Emergency Lighting Safety Certificate", "s11-3": "Section 11 › 11.3 Electrical Safety Certificate", "s11-4": "Section 11 › 11.4 Fire Alarm Certificate", "s11-5": "Section 11 › 11.5 AOV & Smoke Shaft", "s11-6": "Section 11 › 11.6 Dry Riser Commissioning", "s11-7": "Section 11 › 11.7 Lift Commissioning", "s11-7-01": "Section 11 › 11.7 Lift Commissioning › 01. Declarations & Test Certs", "s11-7-02": "Section 11 › 11.7 Lift Commissioning › 02. Lift", "s11-7-02-01": "Section 11 › 11.7 Lift Commissioning › 02. Lift › 01. Owner Manual", "s11-7-02-02": "Section 11 › 11.7 Lift Commissioning › 02. Lift › 02. Drawings", "s11-7-02-03": "Section 11 › 11.7 Lift Commissioning › 02. Lift › 03. Service Contact Details", "s11-8": "Section 11 › 11.8 Energy Performance Certificates & SAP", "s11-9": "Section 11 › 11.9 Air & Sound Test Certificates", "s11-10": "Section 11 › 11.10 Fire Stopping Certificate", "s11-11": "Section 11 › 11.11 Water Efficiency Certs (Block)", "s11-12": "Section 11 › 11.12 Planning Approval & Condition Sign Off"}
 
-// Job-level folders the CRM makes on first use (top level of the job's Documents)
-const TOP_FOLDERS: Record<string, string> = {
-  subcontractor_application: "Subcontractor Applications",
+// Folders the CRM makes on first use, always inside 00. Project Information.
+// A job's top level is fixed (00 to 06): nothing here may ever add to it.
+const JOB_FOLDERS: Record<string, string> = {
   supplier_order: "Orders & Deliveries",
   rfi: "RFIs",
+}
+// What a subcontractor sends us (applications, final accounts, their variations, RAMS)
+// lives with that subcontractor on the job, in the folders the team uses there
+const SUB_AREAS: Record<string, string> = {
+  "payment-applications": "02. Payment Applications", variations: "03. Variations", rams: "05. RAMS & Method Statements",
 }
 
 // ─── Small helpers ───────────────────────────────────────────────────────────
@@ -407,7 +412,7 @@ Document types:
 - our_payment_application: CCG's own payment application/valuation to the client (PA01, PA02…)
 - our_progress_report: CCG's own monthly progress report to the client ("Project Progress Report", numbered like PPR-2026-11) — CCG staff send it to the client, usually with the PA
 - client_payment_notice: the client's or employer's agent's payment notice / certificate to CCG
-- variation: variation orders, instructions, change requests, VO schedules
+- variation: variation orders, instructions, change requests, VO schedules between CCG and its client
 - programme: construction programmes / Gantt charts
 - subcontractor_quote: a price/quotation/tender from a subcontractor (labour, or supply & fit)
 - supplier_quote: a price for materials/plant from a supplier
@@ -415,7 +420,7 @@ Document types:
 - certificate: trade or test certificates, CSCS, Gas Safe, NICEIC, waste carrier licence (an HSE F10 notification is f10_notification, not a certificate)
 - accreditation: CHAS, Constructionline, ISO certificates
 - client_order: the client's order, contract, appointment, letter of intent or instruction to proceed for the job
-- subcontractor_application: a subcontractor's payment application / valuation / interim application TO CCG (what they claim from us)
+- subcontractor_application: a subcontractor's payment application / valuation / interim application / final account TO CCG (what they claim from us), whoever forwards it — never variation or our_payment_application
 - supplier_order: a supplier's order confirmation, delivery note or collection note for materials/plant (NOT a purchase order CCG issued — those are already in the CRM, so they're "other")
 - product_datasheet: a manufacturer's product datasheet, technical data sheet, Declaration of Performance, BBA/ETA certificate or installation guide for a material or product
 - om_manual: an operation & maintenance manual or user manual for installed equipment/systems
@@ -692,8 +697,8 @@ async function resortLoose(projectId: string | null, dry: boolean, max = 30) {
 // numbered yet, they're numbered first (in the order they show, A→Z) and the
 // new one goes on the end, so the folder reads as one sequence. Only labels
 // change — keys, files and links stay the same. Fixed template folders count:
-// top level is 00–06, Project Information's own sub-folders 01–12.
-const TEMPLATE_TAKEN: Record<string, number> = { "": 6, "00-project-information": 12 }
+// Project Information's own sub-folders are 01–12.
+const TEMPLATE_TAKEN: Record<string, number> = { "00-project-information": 12 }
 const NUM_RE = /^\s*(\d+)(\s*[.)-]\s*|\s+)/
 let folderChain: Promise<unknown> = Promise.resolve()
 function ensureFolder(projectId: string, parentKey: string | null, name: string) {
@@ -702,9 +707,8 @@ function ensureFolder(projectId: string, parentKey: string | null, name: string)
   return run as Promise<{ key: string; label: string }>
 }
 async function makeFolder(projectId: string, parentKey: string | null, name: string) {
-  let q = sb.from("project_doc_folders").select("folder_key, label").eq("project_id", projectId)
-  q = parentKey ? q.eq("parent_key", parentKey) : q.is("parent_key", null)
-  const { data: sibs0 } = await q
+  if (!parentKey) throw new Error("The agent doesn't add top-level folders to a job")
+  const { data: sibs0 } = await sb.from("project_doc_folders").select("folder_key, label").eq("project_id", projectId).eq("parent_key", parentKey)
   const sibs = sibs0 || []
   const bare = (l: string) => String(l).replace(NUM_RE, "").trim().toLowerCase()
   const same = sibs.find((f: any) => bare(f.label).replace("superceded", "superseded") === name.toLowerCase())
@@ -729,10 +733,30 @@ async function makeFolder(projectId: string, parentKey: string | null, name: str
     if (error) console.warn("renumber failed:", error.message)
   }
   const label = fmt(top + 1, name)
-  const key = parentKey ? `${parentKey}-sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const key = `${parentKey}-sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   const { error } = await sb.from("project_doc_folders").insert({ project_id: projectId, parent_key: parentKey, folder_key: key, label, client_visible: false })
   if (error) throw new Error("Couldn't create folder: " + error.message)
   return { key, label }
+}
+
+// A company's folder: one per firm, however its name is written this time ("Pure Vista" =
+// "Purevista Ltd"), or the folder this sender's files already go to
+const SHARED_SENDER = /(netsuite|sage|xero|quickbooks|docusign|sharepoint|dropbox|wetransfer)/i
+async function firmFolder(projectId: string, parentKey: string, name: string, sender: string) {
+  const { data: kids } = await sb.from("project_doc_folders").select("folder_key, label").eq("project_id", projectId).eq("parent_key", parentKey)
+  const flat = (x: unknown) => normCo(x).replace(/ /g, "")
+  const bare = (l: string) => String(l).replace(NUM_RE, "").trim()
+  const hit = (kids || []).find((f: any) => (flat(name) && flat(bare(f.label)) === flat(name)) || sameCo(bare(f.label), name))
+  if (hit) return { key: hit.folder_key, label: hit.label }
+  const dom = domainOf(sender)
+  if (dom && !SHARED_SENDER.test(dom) && kids?.length) {
+    const { data: theirs } = await sb.from("project_doc_files").select("subfolder_key").eq("project_id", projectId)
+      .in("subfolder_key", kids.map((f: any) => f.folder_key)).ilike("meta->>sender", `%@${dom}`).limit(200)
+    const where = new Set((theirs || []).map((f: any) => f.subfolder_key))
+    const only = where.size === 1 ? kids.find((f: any) => where.has(f.folder_key)) : null
+    if (only) return { key: only.folder_key, label: only.label }
+  }
+  return ensureFolder(projectId, parentKey, name)
 }
 
 // ─── Materials bought per job (for datasheet checks) ─────────────────────────
@@ -1523,6 +1547,12 @@ async function planFor(g: any, item: any, ctx: any, threshold: number): Promise<
   if (type === "other") return sure(tc) ? { status: "ignored", reason: g.reason || "Not a project document" } : { status: "to_check", reason: "Not sure what this is" }
   if (!sure(tc)) return { status: "to_check", reason: `Not sure it's a ${type.replace(/_/g, " ")}` }
 
+  // A subcontractor's own variation claim is theirs, not one of ours to the client
+  if (type === "variation" && sub && sure(vc) && project && !isUs(senderOf(item.file_name))) {
+    const decision: any = { target: "sub_file", project_id: project.id, subcontractor_id: sub.id, area: "variations", path_label: `${project.project_name} › ${sub.company_name} › ${SUB_AREAS.variations}` }
+    return sure(pc) ? { status: "filed", decision, reason: `${sub.company_name}'s variation claim` } : { status: "to_check", decision, reason: `Probably ${project.project_name} — please confirm` }
+  }
+
   if (PROJECT_FOLDERS[type]) {
     if (!project) return { status: "to_check", reason: "Couldn't tell which job" }
     if (!sure(pc)) return { status: "to_check", reason: `Probably ${project.project_name} — please confirm` }
@@ -1621,18 +1651,32 @@ async function planFor(g: any, item: any, ctx: any, threshold: number): Promise<
     return { status: "filed", decision, reason: g.reason || "" }
   }
 
-  if (TOP_FOLDERS[type]) {
+  // A subcontractor's application → that subcontractor's own 02. Payment Applications on the job
+  if (type === "subcontractor_application") {
     if (!project) return { status: "to_check", reason: "Couldn't tell which job" }
-    const who = (sub || sup)?.company_name || g.vendor?.name || ""
-    const sub_name = type === "rfi" ? null : (who || null)
-    const decision: any = { target: "project_doc", project_id: project.id, top_folder: TOP_FOLDERS[type], sub_name,
-      path_label: `${project.project_name} › ${TOP_FOLDERS[type]}${sub_name ? " › " + sub_name : ""}` }
-    if (type === "subcontractor_application") {
-      const a = g.application || {}
-      const amt = num(a.amount_due) ?? num(a.gross_to_date)
-      if (sure(pc) && who) return { status: "filed", decision, reason: `Application${a.number ? " #" + a.number : ""} from ${who} — waiting for a check and approval in Payments` }
-      return { status: "to_check", decision, reason: `Subcontractor application${who ? " from " + who : ""}${a.number ? " #" + a.number : ""}${amt != null ? " — £" + Math.round(amt).toLocaleString("en-GB") : ""}: check and approve` }
-    }
+    const a = g.application || {}
+    const amt = num(a.amount_due) ?? num(a.gross_to_date)
+    // Paper in another trading name, sent from the subcontractor's own address → still theirs
+    const dom = domainOf(senderOf(item.file_name))
+    const site = (w: unknown) => String(w || "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0]
+    const bySender = !sub && dom && !SHARED_SENDER.test(dom) ? (await allRows(() => sb.from("subcontractors").select("id, company_name, email, website").order("id"))).filter((s: any) => domainOf(s.email) === dom || site(s.website) === dom) : []
+    const theirs: any = sub || (bySender.length === 1 ? bySender[0] : null)
+    const what = `application${a.number ? " #" + a.number : ""}${amt != null ? " — £" + Math.round(amt).toLocaleString("en-GB") : ""}`
+    if (!theirs) return { status: "to_check", decision: { target: "sub_file", project_id: project.id, subcontractor_id: null, area: "payment-applications" },
+      reason: `Subcontractor ${what}${g.vendor?.name ? ` from ${g.vendor.name}, who isn't in the directory` : ""}: pick the subcontractor (add them first if they're new)` }
+    const decision: any = { target: "sub_file", project_id: project.id, subcontractor_id: theirs.id, area: "payment-applications",
+      path_label: `${project.project_name} › ${theirs.company_name} › ${SUB_AREAS["payment-applications"]}` }
+    const paper = !sub && g.vendor?.name ? ` (the paper says ${g.vendor.name})` : ""
+    if (sure(pc)) return { status: "filed", decision, reason: `${theirs.company_name}'s ${what}${paper} — waiting for a check and approval in Payments` }
+    return { status: "to_check", decision, reason: `Subcontractor ${what} from ${theirs.company_name}${paper}: probably ${project.project_name} — please confirm` }
+  }
+
+  if (JOB_FOLDERS[type]) {
+    if (!project) return { status: "to_check", reason: "Couldn't tell which job" }
+    const who = type === "rfi" ? "" : ((sub || sup)?.company_name || g.vendor?.name || "")
+    const decision: any = { target: "project_doc", project_id: project.id, folder_key: "00-project-information", subfolder_key: null,
+      new_folder: { parent_key: "00-project-information", name: JOB_FOLDERS[type], ...(who ? { sub: who, firm: true } : {}) },
+      path_label: `${project.project_name} › 00. Project Information › ${JOB_FOLDERS[type]}${who ? " › " + who : ""}` }
     if (!sure(pc)) return { status: "to_check", decision, reason: `Probably ${project.project_name} — please confirm` }
     return { status: "filed", decision, reason: g.reason || "" }
   }
@@ -1756,19 +1800,27 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
   const stamp = `${Date.now()}-${safeName(item.file_name)}`
   const out: any = { target: d.target }
 
+  if (d.target === "sub_file") {
+    const { data: p } = await sb.from("projects").select("id, project_name").eq("id", d.project_id).maybeSingle()
+    if (!p) throw new Error("Job not found")
+    if (!isUuid(d.subcontractor_id)) throw new Error("Pick the subcontractor")
+    const r = await fileToSub(p.id, d.subcontractor_id, SUB_AREAS[d.area] ? d.area : "payment-applications", item, g, actorId)
+    // file_id too: the filing record shows the email a file came from by it
+    return { status: "filed", filed_to: { target: "sub_file", project_id: p.id, subcontractor_id: d.subcontractor_id, project_sub_id: r.project_sub_id, sub_file_id: r.id, file_id: r.id, label: `${p.project_name} › ${r.label}` } }
+  }
+
   if (d.target === "project_doc") {
     const { data: p } = await sb.from("projects").select("id, project_name").eq("id", d.project_id).maybeSingle()
     if (!p) throw new Error("Job not found")
     let folder = String(d.folder_key || "")
     let sub = d.subfolder_key || null
     let madeFolder: string | null = null
+    let near: string[] | null = null     // orders and RFIs: copies are looked for in their own folder only
+    // An Inbox page opened before 29 Dec 2026 still sends the old top-level folders
     if (d.top_folder) {
-      const top = await ensureFolder(p.id, null, String(d.top_folder).slice(0, 60))
-      folder = top.key; sub = null; madeFolder = top.label
-      if (d.sub_name) {
-        const f = await ensureFolder(p.id, top.key, String(d.sub_name).replace(/[\/\\:*?"<>|]/g, "-").trim().slice(0, 60))
-        sub = f.key; madeFolder = `${top.label} › ${f.label}`
-      }
+      if (/subcontractor applic/i.test(d.top_folder)) throw new Error("Refresh the page, then pick the subcontractor: applications now go to their own folder")
+      folder = "00-project-information"; sub = null
+      d.new_folder = { parent_key: folder, name: String(d.top_folder), ...(d.sub_name ? { sub: d.sub_name, firm: true } : {}) }
     }
     if (d.new_folder?.name) {
       const name = String(d.new_folder.name).replace(/^\s*\d+\s*[.)-]\s*/, "").replace(/[\/\\:*?"<>|]/g, "-").trim().slice(0, 60)
@@ -1776,18 +1828,23 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
         const f = await ensureFolder(p.id, String(d.new_folder.parent_key || sub || folder), name)
         sub = f.key; madeFolder = f.label
         const name2 = String(d.new_folder.sub || "").replace(/^\s*\d+\s*[.)-]\s*/, "").replace(/[\/\\:*?"<>|]/g, "-").trim().slice(0, 60)
-        if (name2) { const f2 = await ensureFolder(p.id, f.key, name2); sub = f2.key; madeFolder = `${f.label} › ${f2.label}` }
+        if (name2) { const f2 = d.new_folder.firm ? await firmFolder(p.id, f.key, name2, senderOf(item0.file_name)) : await ensureFolder(p.id, f.key, name2); sub = f2.key; madeFolder = `${f.label} › ${f2.label}` }
+        if (folder === "00-project-information" && Object.values(JOB_FOLDERS).includes(name)) {
+          const { data: k } = await sb.from("project_doc_folders").select("folder_key").eq("project_id", p.id).eq("parent_key", f.key)
+          near = [f.key, ...(k || []).map((x: any) => x.folder_key)]
+        }
       }
     }
     // Same file already in that folder → don't add it twice
     // Same name anywhere in this section of the job (e.g. PA07 already uploaded by hand)
     const replacing = Array.isArray(d.replace_file_ids) && d.replace_file_ids.length > 0
-    const { data: dup } = replacing ? { data: [] } : await sb.from("project_doc_files").select("id").eq("project_id", p.id).eq("folder_key", folder).eq("file_name", item.file_name).limit(1)
+    const inPlace = (q: any) => near ? q.in("subfolder_key", near) : q
+    const { data: dup } = replacing ? { data: [] } : await inPlace(sb.from("project_doc_files").select("id").eq("project_id", p.id).eq("folder_key", folder).eq("file_name", item.file_name)).limit(1)
     if (dup?.length) return { status: "duplicate", filed_to: { ...out, project_id: p.id, label: `Already in ${p.project_name}` } }
     // Uploaded by hand under another name (the Inbox was behind): same exact size in this section in the last 60 days
     if (!replacing && Number(item.file_size) > 0) {
       const since = new Date(Date.now() - 60 * 86400_000).toISOString()
-      const { data: twin } = await sb.from("project_doc_files").select("id, file_name").eq("project_id", p.id).eq("folder_key", folder).eq("file_size", Number(item.file_size)).gte("created_at", since).limit(1)
+      const { data: twin } = await inPlace(sb.from("project_doc_files").select("id, file_name").eq("project_id", p.id).eq("folder_key", folder).eq("file_size", Number(item.file_size)).gte("created_at", since)).limit(1)
       if (twin?.length) return { status: "duplicate", filed_to: { ...out, project_id: p.id, label: `Already in ${p.project_name} as ${twin[0].file_name}` } }
     }
     const path = sub ? `projects/${p.id}/${folder}/${sub}/${stamp}` : `projects/${p.id}/${folder}/${stamp}`
@@ -1809,7 +1866,7 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
     }).select("id").single()
     const { data: row, error } = ins
     if (error) throw new Error(error.message)
-    if (!replacing && !NO_VERSIONING.has(folder) && d.new_folder?.name !== "Superseded") {
+    if (!replacing && !NO_VERSIONING.has(folder) && g.doc_type !== "supplier_order" && d.new_folder?.name !== "Superseded") {
       try { const v = await supersedeOlder(p.id, folder, sub, row.id, item.file_name, meta, sentAt(item0)); if (v) out.versions = v }
       catch (e) { console.warn("versions:", (e as Error).message) }
     }
@@ -1840,7 +1897,7 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
       ? (isUuid(d.rams_sub_id) ? d.rams_sub_id : (g.doc_type === "rams" && g.vendor?.kind === "subcontractor" && isUuid(g.vendor?.id) && (num(g.vendor?.confidence) ?? 0) >= 0.85 ? g.vendor.id : null))
       : null
     if (ramsSub) {
-      try { out.sub_file = await fileSubRams(p.id, ramsSub, item, actorId) } catch (e) { out.sub_file_error = String((e as Error).message || e) }
+      try { out.sub_file = await fileToSub(p.id, ramsSub, "rams", item, g, actorId) } catch (e) { out.sub_file_error = String((e as Error).message || e) }
     }
     if (d.also_compliance?.subcontractor_id && !["rams", "method_statement", "risk_assessment"].includes(d.also_compliance.document_type)) {
       try {
@@ -1927,25 +1984,58 @@ async function fileItem(item0: any, d: any, actorId: string | null) {
   throw new Error("Unknown destination")
 }
 
-// A subcontractor's RAMS for a job: onto the job's appointed subcontractors (added if
-// they aren't yet) and into their 05. RAMS & Method Statements folder
-async function fileSubRams(projectId: string, subId: string, item: any, actorId: string | null) {
+// Something a subcontractor sent for a job: onto the job's appointed subcontractors (added if
+// they aren't yet) and into their own folder there. A copy already in it isn't added twice.
+async function fileToSub(projectId: string, subId: string, area: string, item: any, g: any, actorId: string | null) {
   const { data: s } = await sb.from("subcontractors").select("id, company_name, trade").eq("id", subId).maybeSingle()
   if (!s) throw new Error("Subcontractor not found")
-  let { data: ps } = await sb.from("project_subcontractors").select("id, status").eq("project_id", projectId).eq("subcontractor_id", subId).maybeSingle()
+  let ps = (await sb.from("project_subcontractors").select("id").eq("project_id", projectId).eq("subcontractor_id", subId).order("created_at").limit(1)).data?.[0]
   if (!ps) {
-    const ins = await sb.from("project_subcontractors").insert({ project_id: projectId, subcontractor_id: subId, category: "contractual_work", trade_on_project: s.trade || null, status: "active", assigned_by: actorId }).select("id, status").single()
+    const ins = await sb.from("project_subcontractors").insert({ project_id: projectId, subcontractor_id: subId, category: "contractual_work", trade_on_project: s.trade || null, status: "active", assigned_by: actorId }).select("id").single()
     if (ins.error) throw new Error(ins.error.message)
     ps = ins.data
   }
-  const { data: dup } = await sb.from("project_sub_files").select("id").eq("project_sub_id", ps!.id).eq("folder_key", "rams").eq("file_name", item.file_name).limit(1)
-  if (dup?.length) return { project_sub_id: ps!.id, label: `${s.company_name} › 05. RAMS (already there)` }
-  const path = `projects/${projectId}/subs/${ps!.id}/rams/${Date.now()}-${safeName(item.file_name)}`
+  const { data: have } = await sb.from("project_sub_files").select("id, file_name, file_size").eq("project_sub_id", ps!.id).like("folder_key", `${area}%`).limit(2000)
+  const ext = (n: string) => String(n).match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()
+  const twin = (have || []).find((f: any) => f.file_name === item.file_name || (Number(item.file_size) > 0 && Number(f.file_size) === Number(item.file_size) && ext(f.file_name) === ext(item.file_name)))
+  const base = `${s.company_name} › ${SUB_AREAS[area]}`
+  if (twin) return { id: twin.id, project_sub_id: ps!.id, label: `${base} (already there${twin.file_name === item.file_name ? "" : ` as ${twin.file_name}`})` }
+  const box = area === "payment-applications" ? await applicationFolder(projectId, ps!.id, g, item) : null
+  const key = box?.key || area
+  const path = `projects/${projectId}/subs/${ps!.id}/${key}/${Date.now()}-${safeName(item.file_name)}`
   await copyStaged(item, path)
-  const { error } = await sb.from("project_sub_files").insert({ project_id: projectId, project_sub_id: ps!.id, folder_key: "rams", file_name: item.file_name,
-    file_size: item.file_size, storage_path: path, direction: "received", notes: "Filed from email (Inbox)", uploaded_by: actorId })
+  const { data: row, error } = await sb.from("project_sub_files").insert({ project_id: projectId, project_sub_id: ps!.id, folder_key: key, file_name: item.file_name,
+    file_size: item.file_size, storage_path: path, direction: "received", notes: "Filed from email (Inbox)", uploaded_by: actorId }).select("id").single()
   if (error) throw new Error(error.message)
-  return { project_sub_id: ps!.id, label: `${s.company_name} › 05. RAMS & Method Statements` }
+  return { id: row.id, project_sub_id: ps!.id, label: base + (box ? ` › ${box.label}` : "") }
+}
+
+// Follows how the team already keeps this subcontractor's applications: a folder per
+// application ("App 11"), a folder per month ("Dec 26"), or none
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+async function applicationFolder(projectId: string, psId: string, g: any, item: any) {
+  const { data } = await sb.from("project_sub_folders").select("folder_key, label").eq("project_sub_id", psId).eq("parent_key", "payment-applications")
+  const kids = (data || []).map((f: any) => {
+    const m = String(f.label).trim().match(/^(?:(\d+)\s*[.)-]\s*)?(.*)$/)!
+    const app = m[2].match(/^app(?:lication)?\s*#?\s*0*(\d{1,3})$/i), mon = m[2].match(/^([a-z]{3})[a-z]*\.?\s*'?(?:20)?(\d{2})$/i)
+    const mi = mon ? MONTHS.findIndex(x => x.toLowerCase() === mon[1].toLowerCase()) : -1
+    return { ...f, no: m[1] ? Number(m[1]) : null, app: app ? Number(app[1]) : null, month: mi >= 0 ? `${MONTHS[mi]} ${mon![2]}` : null }
+  })
+  const t = String(g?.application?.number ?? "")
+  const n = Number(t.match(/(?:app(?:lication)?|afp|pn|no|a)[\s#._-]*0*(\d{1,3})(?!\d)$/i)?.[1] || t.match(/app[\s#._-]*0*(\d{1,3})(?!\d)/i)?.[1] || t.match(/^\D{0,4}0*(\d{1,3})(?!\d)/)?.[1] || 0)
+  const when = isoDate(g?.application?.period_to) || (sentAt(item) || new Date().toISOString()).slice(0, 10)
+  const month = `${MONTHS[Number(when.slice(5, 7)) - 1]} ${when.slice(2, 4)}`
+  const apps = kids.filter((k: any) => k.app != null), months = kids.filter((k: any) => k.month)
+  let want: string
+  if (apps.length && n) { const hit = apps.find((k: any) => k.app === n); if (hit) return { key: hit.folder_key, label: hit.label }; want = `App ${String(n).padStart(2, "0")}` }
+  else if (months.length) { const hit = months.find((k: any) => k.month === month); if (hit) return { key: hit.folder_key, label: hit.label }; want = month }
+  else return null
+  const numbered = (apps.length && n ? apps : months).filter((k: any) => k.no != null)
+  if (numbered.length) want = `${String(Math.max(...kids.map((k: any) => k.no || 0)) + 1).padStart(2, "0")}. ${want}`
+  const key = `payment-applications-custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const { error } = await sb.from("project_sub_folders").insert({ project_id: projectId, project_sub_id: psId, parent_key: "payment-applications", folder_key: key, label: want })
+  if (error) throw new Error("Couldn't create folder: " + error.message)
+  return { key, label: want }
 }
 
 // CCG's own company documents (insurance, accreditations) → Company Docs
@@ -2571,7 +2661,7 @@ Deno.serve(async (req) => {
       }
       if (!item.staged_path) return json({ error: "The file hasn't been downloaded yet — press Read again first" }, 409)
       const d = body.decision || {}
-      if (!["project_doc", "compliance", "quote", "handover", "company_doc"].includes(d.target)) return json({ error: "Pick where it goes" }, 400)
+      if (!["project_doc", "compliance", "quote", "handover", "company_doc", "sub_file"].includes(d.target)) return json({ error: "Pick where it goes" }, 400)
       for (const k of ["project_id", "subcontractor_id", "supplier_id", "task_id"]) if (d[k] && !isUuid(d[k])) return json({ error: `Bad ${k}` }, 400)
       const res = await fileItem(item, d, actorId)
       await recordLesson(item, d, "file", res)

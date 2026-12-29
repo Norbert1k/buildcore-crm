@@ -26,13 +26,16 @@ const FOLDERS = [
   { v: '03-payment-notice|', label: '03. Payment Notice (Client)', types: ['client_payment_notice'] },
   { v: '04-variations|', label: '04. Variations', types: ['variation'] },
   { v: '06-project-programme|', label: '06. Project Programme', types: ['programme'] },
-  { v: 'top:Subcontractor Applications|', label: 'Subcontractor Applications', types: ['subcontractor_application'] },
-  { v: 'top:Orders & Deliveries|', label: 'Orders & Deliveries', types: ['supplier_order'] },
+  { v: 'job:Orders & Deliveries|', label: '00. Orders & Deliveries', types: ['supplier_order'] },
+  { v: 'job:RFIs|', label: '00. RFIs', types: ['rfi'] },
+  // What a subcontractor sent us: into their own folders on the job
+  { v: 'sub:payment-applications|', label: 'Subcontractor › 02. Payment Applications', types: ['subcontractor_application'] },
+  { v: 'sub:variations|', label: 'Subcontractor › 03. Variations', types: [] },
 ]
 const TYPE_LABEL = {
   drawing: 'Drawing', survey_report: 'Survey / report', rams: 'RAMS', planning: 'Planning', meeting_minutes: 'Minutes',
   our_payment_application: 'Our PA', client_payment_notice: 'Payment notice', variation: 'Variation', programme: 'Programme',
-  subcontractor_quote: 'Subcontractor quote', supplier_quote: 'Supplier quote', insurance: 'Insurance',
+  rfi: 'RFI', subcontractor_quote: 'Subcontractor quote', supplier_quote: 'Supplier quote', insurance: 'Insurance',
   certificate: 'Certificate', accreditation: 'Accreditation', invoice: 'Invoice', other: 'Other',
   client_order: 'Client order / contract', subcontractor_application: 'Subcontractor application', supplier_order: 'Order / delivery note',
   product_datasheet: 'Datasheet', om_manual: 'O&M manual', warranty: 'Warranty', test_certificate: 'Test certificate', as_built_drawing: 'As-built drawing',
@@ -208,18 +211,19 @@ function CheckCard({ item, lists, canFile, onDone }) {
   const g = item.guess || {}
   const plan = g._plan || null
   const open = useOpen(item)
-  const [target, setTarget] = useState(plan?.target || targetForType(g.doc_type))
+  const [target, setTarget] = useState(plan?.target === 'sub_file' ? 'project_doc' : plan?.target || targetForType(g.doc_type))
   const [projectId, setProjectId] = useState(plan?.project_id || g.project_id || '')
   const firstFolder = FOLDERS.find(f => f.types.includes(g.doc_type))?.v || FOLDERS[0].v
-  const planBase = plan && (plan.top_folder ? `top:${plan.top_folder}|` : FOLDERS.find(f => f.v.startsWith(plan.folder_key + '|') && f.types.includes(g.doc_type))?.v)
-  const [folder, setFolder] = useState(plan ? (FOLDERS.some(f => f.v === `${plan.folder_key}|${plan.subfolder_key || ''}`) ? `${plan.folder_key}|${plan.subfolder_key || ''}` : (planBase || firstFolder)) : firstFolder)
-  const [company, setCompany] = useState(plan?.sub_name || g.vendor?.name || '')
+  const jobFolder = plan?.new_folder && FOLDERS.find(f => f.v === `job:${plan.new_folder.name}|`)?.v
+  const planBase = plan && (plan.target === 'sub_file' ? `sub:${plan.area}|` : jobFolder ? jobFolder : FOLDERS.find(f => f.v.startsWith(plan.folder_key + '|') && f.types.includes(g.doc_type))?.v)
+  const [folder, setFolder] = useState(plan ? (!jobFolder && plan.target !== 'sub_file' && FOLDERS.some(f => f.v === `${plan.folder_key}|${plan.subfolder_key || ''}`) ? `${plan.folder_key}|${plan.subfolder_key || ''}` : (planBase || firstFolder)) : firstFolder)
+  const [company, setCompany] = useState((jobFolder ? plan.new_folder.sub : null) || (g.doc_type === 'rfi' ? '' : g.vendor?.name) || '')
   const [building, setBuilding] = useState('')
   const [buildings, setBuildings] = useState([])
   // Sub-folders inside the chosen section (e.g. 01. Drawings › 14. CIAO …)
   const [subTree, setSubTree] = useState([])
-  const [subPick, setSubPick] = useState(plan?.new_folder ? 'new' : (plan?.subfolder_key || ''))
-  const [newSub, setNewSub] = useState(plan?.new_folder?.name || '')
+  const [subPick, setSubPick] = useState(plan?.new_folder && !jobFolder ? 'new' : (plan?.subfolder_key || ''))
+  const [newSub, setNewSub] = useState((!jobFolder && plan?.new_folder?.name) || '')
   const [newSubParent] = useState(plan?.new_folder?.parent_key || null)
   const [subId, setSubId] = useState(plan?.subcontractor_id || (g.vendor?.kind === 'subcontractor' ? g.vendor.id : '') || '')
   const [vendor, setVendor] = useState(
@@ -244,7 +248,7 @@ function CheckCard({ item, lists, canFile, onDone }) {
 
   // Load the section's sub-folders for this job
   const [fk0, baseSub0] = folder.split('|')
-  const baseSub = fk0.startsWith('top:') ? '' : (baseSub0 || (fk0 === '01-project-order' ? fk0 : ''))
+  const baseSub = /^(job|sub):/.test(fk0) ? '' : (baseSub0 || (fk0 === '01-project-order' ? fk0 : ''))
   useEffect(() => {
     setSubTree([])
     if (target !== 'project_doc' || !projectId || !baseSub) return
@@ -268,8 +272,12 @@ function CheckCard({ item, lists, canFile, onDone }) {
     let decision
     if (target === 'handover') {
       decision = { target, project_id: projectId, material_id: plan?.material_id || null }
-    } else if (target === 'project_doc' && folder.startsWith('top:')) {
-      decision = { target, project_id: projectId, top_folder: folder.slice(4, -1), sub_name: company.trim() || null }
+    } else if (target === 'project_doc' && folder.startsWith('sub:')) {
+      decision = { target: 'sub_file', project_id: projectId, subcontractor_id: subId, area: folder.slice(4, -1) }
+    } else if (target === 'project_doc' && folder.startsWith('job:')) {
+      const name = folder.slice(4, -1)
+      decision = { target, project_id: projectId, folder_key: '00-project-information', subfolder_key: null,
+        new_folder: { parent_key: '00-project-information', name, ...(name !== 'RFIs' && company.trim() ? { sub: company.trim(), firm: true } : {}) } }
     } else if (target === 'project_doc') {
       const [folder_key, sub] = folder.split('|')
       decision = { target, project_id: projectId, folder_key, subfolder_key: building || (subPick && subPick !== 'new' ? subPick : sub) || null }
@@ -299,7 +307,7 @@ function CheckCard({ item, lists, canFile, onDone }) {
     setBusy(false)
   }
 
-  const ready = target === 'handover' ? !!projectId : target === 'project_doc' ? !!projectId && (!buildings.length || !!building)
+  const ready = target === 'handover' ? !!projectId : target === 'project_doc' ? !!projectId && (!buildings.length || !!building) && (!folder.startsWith('sub:') || !!subId)
     : target === 'compliance' ? !!subId && !!docType
     : target === 'company_doc' ? !!companyCat
     : !!projectId && !!vendor && (reqId === 'new' ? !!newTitle.trim() : !!reqId)
@@ -351,7 +359,13 @@ function CheckCard({ item, lists, canFile, onDone }) {
                   <option value="new">+ New sub-folder…</option>
                 </select>
               ) : null}
-              {folder.startsWith('top:') && <input value={company} onChange={e => setCompany(e.target.value)} placeholder="Company (its own folder)" />}
+              {folder.startsWith('sub:') && (
+                <select value={subId} onChange={e => setSubId(e.target.value)} aria-label="Subcontractor">
+                  <option value="">Subcontractor…</option>
+                  {lists.subs.map(s => <option key={s.id} value={s.id}>{s.company_name}</option>)}
+                </select>
+              )}
+              {folder === 'job:Orders & Deliveries|' && <input value={company} onChange={e => setCompany(e.target.value)} placeholder="Company (its own folder)" />}
               {subPick === 'new' && <input value={newSub} onChange={e => setNewSub(e.target.value)} placeholder="e.g. KSA – Structural (number added for you)" />}
               {buildings.length > 0 && (
                 <select value={building} onChange={e => setBuilding(e.target.value)} aria-label="Building">
@@ -422,6 +436,7 @@ function linkFor(f) {
   if (f.task_id) return `/tasks/${f.task_id}`
   if (f.target === 'compliance' && f.subcontractor_id) return `/subcontractors/${f.subcontractor_id}`
   if (f.target === 'company_doc') return '/company-documents'
+  if (f.target === 'sub_file' && f.project_id) return `/projects/${f.project_id}?tab=subcontractors`
   if (f.project_id) return `/projects/${f.project_id}?tab=documents`
   return null
 }

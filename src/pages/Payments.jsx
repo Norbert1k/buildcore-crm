@@ -115,11 +115,12 @@ function Row({ r, job, people, me, approver, approverNames, canWork, onDone }) {
     setErr('')
     const w = window.open('', '_blank')          // opened now, so phones don't block it
     let path = null
-    if (r.doc_file_id) path = (await supabase.from('project_doc_files').select('storage_path').eq('id', r.doc_file_id).maybeSingle()).data?.storage_path
+    if (r.sub_file_id) path = (await supabase.from('project_sub_files').select('storage_path').eq('id', r.sub_file_id).maybeSingle()).data?.storage_path
+    if (!path && r.doc_file_id) path = (await supabase.from('project_doc_files').select('storage_path').eq('id', r.doc_file_id).maybeSingle()).data?.storage_path
     if (!path && r.intake_item_id) path = (await supabase.from('intake_items').select('staged_path').eq('id', r.intake_item_id).maybeSingle()).data?.staged_path
     const { data } = path ? await supabase.storage.from('project-docs').createSignedUrl(path, 600) : { data: null }
     if (data?.signedUrl && w) w.location = data.signedUrl
-    else { w?.close(); setErr('Couldn’t open the document. Find it under the job’s Documents.') }
+    else { w?.close(); setErr('Couldn’t open the document. Find it under the job’s Subcontractors or Documents.') }
   }
   const val = parse(amount)
   const differs = val != null && r.claimed != null && Math.abs(val - Number(r.claimed)) >= 0.01
