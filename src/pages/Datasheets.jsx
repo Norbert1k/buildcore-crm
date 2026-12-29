@@ -18,7 +18,7 @@ const LEADS = ['admin', 'project_manager', 'operations_manager', 'project_direct
 const REQ = { queued: ['Going', 'pill-blue'], held: ['On hold', 'pill-amber'], sent: ['Sent', 'pill-green'], received: ['Reply received', 'pill-gray'], stopped: ['Stopped', 'pill-gray'], failed: ['Not sent', 'pill-red'] }
 const MAT = r => r.datasheet_status === 'not_needed' ? ['Not needed', 'pill-gray'] : r.datasheet_status === 'filed' ? ['In the Handover', 'pill-green']
   : r.sheet_id ? (r.purchased ? ['Waiting for a check', 'pill-amber'] : ['Found, waiting for delivery', 'pill-blue'])
-  : r.need === 'ask' ? ['Asking the supplier', 'pill-blue'] : r.datasheet_status === 'not_found' ? ['Not found, asking the supplier', 'pill-blue'] : ['Looking', 'pill-amber']
+  : r.need === 'ask' ? ['Supplier to be asked', 'pill-blue'] : r.datasheet_status === 'not_found' ? ['Not found, supplier to be asked', 'pill-blue'] : ['Looking', 'pill-amber']
 
 async function callAgent(body) {
   const { data, error } = await supabase.functions.invoke('datasheets', { body })
