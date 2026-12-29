@@ -44,10 +44,7 @@ language sql stable security definer set search_path = public as $$
   union all
   select 'company-docs/' || ph.storage_path from project_photos ph
     join project_photo_folder_visibility v on v.project_id = ph.project_id and v.folder_slug = ph.folder_slug and v.client_visible
-    where ph.storage_path is not null and client_user_can_access_project(ph.project_id)
-  union all
-  select 'company-docs/' || r.storage_path from progress_reports r
-    where r.status = 'published' and r.storage_path is not null and client_user_can_access_project(r.project_id)
+    where ph.storage_path is not null and ph.project_id in (select p.id from projects p where client_user_can_access_project(p.id))
 $$;
 revoke all on function public.client_docs(), public.client_files() from public, anon;
 grant execute on function public.client_docs(), public.client_files() to authenticated, service_role;
@@ -63,7 +60,11 @@ create policy "client wall" on public.project_photos as restrictive for all to a
 
 drop policy if exists "client wall" on public.progress_reports;
 create policy "client wall" on public.progress_reports as restrictive for all to authenticated
-  using ((select public.is_crm_staff()) or (status = 'published' and public.client_user_can_access_project(project_id)));
+  using ((select public.is_crm_staff()));      -- the working drafts; clients get the filed PDF in 05
+
+drop policy if exists "client wall" on public.progress_report_photos;
+create policy "client wall" on public.progress_report_photos as restrictive for all to authenticated
+  using ((select public.is_crm_staff()));
 
 drop policy if exists "client wall" on public.programmes;
 create policy "client wall" on public.programmes as restrictive for all to authenticated
