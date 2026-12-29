@@ -153,7 +153,7 @@ async function readWaiting(until: number, max: number) {
   const { data } = await sb.from("product_sheets").select("*").eq("status", "unread").lt("attempts", 3).order("created_at").limit(max)
   let n = 0
   const q = arr(data)
-  await Promise.all([0, 1, 2].map(async () => {
+  await Promise.all([0, 1, 2, 3, 4, 5].map(async () => {
     while (q.length && Date.now() < until && budgetLeft > 0) {
       const s = q.shift()
       try { await readSheet(s); n++ } catch (e) { if (e instanceof Transient) { q.length = 0; return } await sb.from("product_sheets").update({ attempts: (s.attempts || 0) + 1, why: String((e as Error).message).slice(0, 200), ...((s.attempts || 0) >= 2 ? { status: "not_a_sheet" } : {}) }).eq("id", s.id) }
@@ -176,11 +176,14 @@ Return ONLY a JSON array, one object per line, same order, on a single line with
 async function sortMaterials(until: number) {
   let n = 0
   while (Date.now() < until && budgetLeft > 0) {
-    const { data } = await sb.from("job_materials").select("id, manufacturer, product, code, supplier").is("sorted_at", null).in("datasheet_status", ["needed", "not_found", "found"]).order("supplier").limit(40)
-    const rows = arr(data)
-    if (!rows.length) break
+    const { data } = await sb.from("job_materials").select("id, manufacturer, product, code, supplier").is("sorted_at", null).in("datasheet_status", ["needed", "not_found", "found"]).order("supplier").limit(160)
+    const all = arr(data)
+    if (!all.length) break
     const known = await page(() => sb.from("job_materials").select("maker, family").not("family", "is", null).eq("need", "sheet").order("family"))
     const names = [...new Set(known.map((k: any) => `${k.maker || "?"}: ${k.family}`))].slice(0, 700)
+    // Four lists at a time, 40 lines each
+    const good = await Promise.all([0, 40, 80, 120].filter(k => k < all.length).map(async k => {
+    const rows = all.slice(k, k + 40)
     const out = arr(await ask("sort", SORT_MODEL, [{ type: "text", text: `${SORT}\n\nKNOWN RANGES:\n${names.join("\n") || "(none yet)"}\n\nLINES:\n${rows.map((r: any, i: number) => `${i} | ${[r.manufacturer && `maker given: ${r.manufacturer}`, r.product, r.code && `code ${r.code}`, `from ${r.supplier || "?"}`].filter(Boolean).join(" | ")}`).join("\n")}` }], 16000))
     for (let i = 0; i < rows.length; i++) {
       const o = out.find((x: any) => Number(x?.i) === i)
@@ -190,7 +193,9 @@ async function sortMaterials(until: number) {
         ...(need === "none" ? { datasheet_status: "not_needed", last_error: null } : { datasheet_status: "needed", attempts: 0, last_error: null }) }).eq("id", rows[i].id)
       n++
     }
-    if (out.length < rows.length / 2) break       // a bad answer: leave the rest for the next run
+    return out.length >= rows.length / 2
+    }))
+    if (good.includes(false)) break       // a bad answer: leave the rest for the next run
   }
   return n
 }
@@ -374,7 +379,7 @@ async function run(seconds: number) {
   if (budgetLeft > 0) {
     await step("sorted", () => sortMaterials(until(0.35)))
     await step("inbox", () => takeInbox(12))
-    await step("read", () => readWaiting(until(0.6), 12))
+    await step("read", () => readWaiting(until(0.6), 24))
     await step("matched", () => match(until(0.75)))
     // Searching starts once everything on file has been read and compared
     const { count: unsorted } = await sb.from("job_materials").select("id", { count: "exact", head: true }).is("sorted_at", null).in("datasheet_status", ["needed", "not_found", "found"])
