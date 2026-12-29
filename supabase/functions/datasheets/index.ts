@@ -141,7 +141,7 @@ async function readSheet(s: any) {
   } catch { /* read it as it is */ }
   if (bytes.length > 15_000_000) throw new Error("Too large to read")
   const r = await ask("read", MODEL, [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: b64(bytes) } },
-    { type: "text", text: `${READ}\n\nFile name: ${s.file_name}\nFolders:\n${Object.entries(FOLDERS).map(([k, v]) => `${k} = ${v}`).join("\n")}` }], 3500)
+    { type: "text", text: `${READ}\n\nFile name: ${s.file_name}\nFolders:\n${Object.entries(FOLDERS).map(([k, v]) => `${k} = ${v}`).join("\n")}` }], 9000, { output_config: { effort: "low" } })
   const ok = r.is_sheet === true && r.doc_type !== "sds"
   const reading = { ...r, read_at: now(), model: MODEL, suggested_folder: FOLDERS[r.folder] ? r.folder : null }
   const upd = { reading, maker: str(r.issuer), title: str(r.title), kind: str(r.doc_type, 30), folder_key: FOLDERS[r.folder] ? r.folder : "s8-4-01", search: searchText(r, s.file_name),
@@ -184,7 +184,7 @@ async function sortMaterials(until: number) {
     // Four lists at a time, 40 lines each
     const good = await Promise.all([0, 40, 80, 120].filter(k => k < all.length).map(async k => {
     const rows = all.slice(k, k + 40)
-    const out = arr(await ask("sort", SORT_MODEL, [{ type: "text", text: `${SORT}\n\nKNOWN RANGES:\n${names.join("\n") || "(none yet)"}\n\nLINES:\n${rows.map((r: any, i: number) => `${i} | ${[r.manufacturer && `maker given: ${r.manufacturer}`, r.product, r.code && `code ${r.code}`, `from ${r.supplier || "?"}`].filter(Boolean).join(" | ")}`).join("\n")}` }], 16000))
+    const out = arr(await ask("sort", SORT_MODEL, [{ type: "text", text: `${SORT}\n\nKNOWN RANGES:\n${names.join("\n") || "(none yet)"}\n\nLINES:\n${rows.map((r: any, i: number) => `${i} | ${[r.manufacturer && `maker given: ${r.manufacturer}`, r.product, r.code && `code ${r.code}`, `from ${r.supplier || "?"}`].filter(Boolean).join(" | ")}`).join("\n")}` }], 16000, { thinking: { type: "disabled" } }))
     for (let i = 0; i < rows.length; i++) {
       const o = out.find((x: any) => Number(x?.i) === i)
       if (!o || !["sheet", "ask", "none"].includes(o.need)) continue
@@ -211,7 +211,7 @@ async function cover(rows: any[], sheets: any[]) {
   const out: { m: any; s: any; proven: boolean; confidence: number; why: string }[] = []
   for (let i = 0; i < rows.length; i += 30) {
     const part = rows.slice(i, i + 30)
-    const res = arr(await ask("match", MODEL, [{ type: "text", text: `${COVER}\n\nSHEETS:\n${sheets.map((s, k) => card(s, `S${k + 1}`)).join("\n")}\n\nLINES:\n${part.map(line).join("\n")}` }], 3000))
+    const res = arr(await ask("match", MODEL, [{ type: "text", text: `${COVER}\n\nSHEETS:\n${sheets.map((s, k) => card(s, `S${k + 1}`)).join("\n")}\n\nLINES:\n${part.map(line).join("\n")}` }], 12000, { output_config: { effort: "medium" } }))
     for (const r of res) {
       const m = part[Number(r?.i)], s = sheets[Number(String(r?.sheet || "").replace(/^S/, "")) - 1]
       if (m && s && Number(r.confidence) >= 0.8) out.push({ m, s, proven: r.proven === true && Number(r.confidence) >= 0.88, confidence: Number(r.confidence), why: str(r.why, 160) || "" })
@@ -285,8 +285,8 @@ async function find(until: number) {
         const ans = await ask("search", MODEL, [{ type: "text", text: `Find the manufacturer's own product datasheet, technical data sheet, BBA certificate or Declaration of Performance, as a direct PDF link, for this product range as sold in the UK.
 Maker: ${rows[0].maker}\nRange: ${rows[0].family}\nBought items:\n${what}\nMerchant: ${rows[0].supplier || "unknown"}
 Prefer one document that covers the whole range and all the items. Order: the maker's own site, then a major UK merchant's hosted copy of the maker's document. Not safety data sheets, not Scribd or document-sharing sites. Use only links you actually saw in the results; never build or guess one.
-Finish with ONLY this JSON: {"links":[{"url":"https://….pdf","title":str}] (best first, up to 3, may be empty),"note":"few words if nothing suitable"}` }], 1500,
-          { tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 4, user_location: { type: "approximate", country: "GB" } }] })
+Finish with ONLY this JSON: {"links":[{"url":"https://….pdf","title":str}] (best first, up to 3, may be empty),"note":"few words if nothing suitable"}` }], 9000,
+          { output_config: { effort: "low" }, tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 4, user_location: { type: "approximate", country: "GB" } }] })
         note = str(ans?.note, 200) || note
         let left = rows
         for (const l of arr(ans?.links).slice(0, 3)) {

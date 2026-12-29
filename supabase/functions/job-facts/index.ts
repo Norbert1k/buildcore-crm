@@ -691,7 +691,7 @@ async function backfill(projectId: string | null, limit: number) {
       if (!pdf) throw new Error("too large to read")
       const r = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST", headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
-        body: JSON.stringify({ model: MODEL, max_tokens: 1800, system: READER, messages: [{ role: "user", content: [
+        body: JSON.stringify({ model: MODEL, max_tokens: 6000, system: READER, messages: [{ role: "user", content: [
           { type: "document", source: { type: "base64", media_type: "application/pdf", data: b64(pdf) } },
           { type: "text", text: `File: ${f.file_name}\nJSON only.` }] }] }),
       })
@@ -741,7 +741,7 @@ async function tailor(projectId: string, actor: string | null) {
     `PROCUREMENT TRACKER NOW (stage: trade [status, from]):\n${tracker}`].filter(Boolean).join("\n\n")
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST", headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: MODEL, max_tokens: 2000,
+    body: JSON.stringify({ model: MODEL, max_tokens: 6000,
       system: `You set up the procurement tracker for one UK construction job of City Construction Group (main contractor). The tracker starts from a generic template; every job needs different packages. From the job's description, its priced breakdown, the firms and quote requests on it:
 - add: trade packages this job clearly has that the tracker doesn't list (use the job's own wording, short, e.g. "Utility crossings", "Kitchen supply", "SFS framing"), each placed in the best existing stage (exact stage name) — or "${OTHER_STAGE}".
 - not_required: template rows (exact names as listed) this job clearly does NOT need — e.g. demolition on a job finishing existing houses, design team roles the client holds. Only rows shown as [Not started] with no company. When unsure, leave it.

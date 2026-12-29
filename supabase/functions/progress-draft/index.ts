@@ -917,7 +917,7 @@ RFIs: every open RFI plus those answered this period (status closed). Risks: car
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: MODEL, max_tokens: 4000, system, messages: [{ role: "user", content: [{ type: "text", text: facts }, ...imgs, { type: "text", text: "Draft the report. JSON only." }] }] }),
+    body: JSON.stringify({ model: MODEL, max_tokens: 12000, system, messages: [{ role: "user", content: [{ type: "text", text: facts }, ...imgs, { type: "text", text: "Draft the report. JSON only." }] }] }),
   })
   if (!r.ok) throw new Error(`Claude ${r.status}: ${(await r.text()).slice(0, 200)}`)
   const text = ((await r.json()).content || []).map((c: any) => c.text || "").join("")

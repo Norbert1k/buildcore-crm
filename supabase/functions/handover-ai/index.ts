@@ -28,11 +28,12 @@ const CORS = {
 const BUCKET: Record<string, string> = { hs_files: "hs-handover", project_doc_files: "project-docs" }
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...CORS, "Content-Type": "application/json" } })
 
+// Current models think before they write, and that counts towards the limit: keep it short and leave room
 async function claude(system: string, content: unknown[], maxTokens: number) {
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: MODEL, max_tokens: maxTokens, system, messages: [{ role: "user", content }] }),
+    body: JSON.stringify({ model: MODEL, max_tokens: maxTokens, system, messages: [{ role: "user", content }], ...(/haiku-4|sonnet-4|opus-4-1/.test(MODEL) ? {} : { output_config: { effort: "low" } }) }),
   })
   if (!r.ok) {
     const err: any = new Error(`Claude API ${r.status}: ${(await r.text()).slice(0, 300)}`)
@@ -131,7 +132,7 @@ async function read(sb: any, body: any) {
     const blds: { key: string; name: string }[] = Array.isArray(body.buildings) ? body.buildings.filter((b: any) => b?.key && b?.name).slice(0, 20) : []
     const bText = blds.length ? `\n\nBUILDINGS on this job (set "building" to one key, "site" or null):\n${blds.map(b => `${b.key} = ${b.name}`).join("\n")}` : ""
     content.push({ type: "text", text: `File name: ${name}\nPath hint: ${body.hint || "—"}\n${note}\n\nHandover folders (pick suggested_folder from these keys):\n${folders}${bText}\n\nReturn the JSON only.` })
-    const ai = await claude(READ_SYSTEM, content, 3000)
+    const ai = await claude(READ_SYSTEM, content, 8000)
     ai.read_at = new Date().toISOString()
     ai.model = MODEL
     if (!blds.length || !(ai.building === "site" || blds.some(b => b.key === ai.building))) delete ai.building
@@ -244,7 +245,7 @@ async function compose(sb: any, body: any) {
     { type: "text", text: `REFERENCE SECTIONS (imitate these):\n${JSON.stringify(plan.map(p => refSection(p.ref || p.id)).filter(Boolean))}` },
     ...context,
     { type: "text", text: `Write these ${kind} sections, in this order, keeping id/num/title exactly:\n${JSON.stringify(plan.map(({ id, num, title, gt, flow }) => ({ id, num, title, gt, flow })))}\nReturn {"sections":[...]} only.` },
-  ], 14000).then((r: any) => r.sections || [])
+  ], 20000).then((r: any) => r.sections || [])
 
   const meta = claude(COMPOSE_SYSTEM, [
     { type: "text", text: `REFERENCE (cover, document control and appendices to imitate):\n${JSON.stringify({ om: { job: EXs().scotsbridge.job, doc: EXs().scotsbridge.doc, appendices: EXs().scotsbridge.appendices }, tenant: { job: EXs().tenant.job, doc: EXs().tenant.doc } })}` },
@@ -253,7 +254,7 @@ async function compose(sb: any, body: any) {
 O&M doc.ref "CCG-OM-${ref}-001", tenant doc.ref "CCG-HUG-${ref}", issue "Draft", status "Draft", status_short "DRAFT".
 Appendices: client-facing source documents in this order — CCG warranty, manufacturer guarantees, drawings, calculations, product data, safety data sheets;
 each { letter, title, source, note, file: { table, id } } using ids from the readings. ${o.tenant ? 'Tenant: layout "a5", css_extra "tenant.css", no appendices.' : ""} Return the JSON only.` },
-  ], 14000)
+  ], 20000)
 
   const omParts = chunk(omPlan, 2).map(p => writeSections(p, "O&M"))
   const tenantParts = tenantPlan ? chunk(tenantPlan, 3).map(p => writeSections(p, "tenant O&M (plain English for residents)")) : []

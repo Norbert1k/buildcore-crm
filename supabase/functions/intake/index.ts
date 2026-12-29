@@ -493,7 +493,7 @@ async function readWithClaude(system: string, item: any, bytes: Uint8Array, hint
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
     body: JSON.stringify({
-      model, max_tokens: 3000,
+      model, max_tokens: 8000,
       // The job/subcontractor lists are the same for every file in a run → cached
       system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content }],
@@ -591,7 +591,7 @@ Reply JSON only: {"use": existing folder key or null, "new_name": name for a new
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: MODEL, max_tokens: 500, messages: [{ role: "user", content: [
+    body: JSON.stringify({ model: MODEL, max_tokens: 4000, messages: [{ role: "user", content: [
       { type: "text", text: fixed, cache_control: { type: "ephemeral" } },
       { type: "text", text: ask },
     ] }] }),
@@ -886,7 +886,7 @@ async function findDatasheets(limit = 4) {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({
-          model: MODEL, max_tokens: 800,
+          model: MODEL, max_tokens: 4000,
           tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 4 }],
           messages: [{ role: "user", content: `Find the manufacturer's official product datasheet (or Declaration of Performance) as a PDF for this construction product, as sold in the UK:\n${what}\nBought from: ${m.supplier || "unknown"}.\nOnly the manufacturer's own site or a major UK merchant's hosted copy. It must be for exactly this product (same range, thickness/size where given). Reply with JSON only: {"url": direct https link to the PDF or null, "title": "document title", "confidence": 0-1, "reason": "few words"}` }],
         }),
@@ -1369,7 +1369,7 @@ async function readCompany(item: any): Promise<any> {
     const parts = await contentFor(item.file_name, item.mime_type || "", bytes, bytes.length > 3_000_000)
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST", headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: COMPANY_MODEL, max_tokens: 700, messages: [{ role: "user", content: [...parts, { type: "text", text:
+      body: JSON.stringify({ model: COMPANY_MODEL, max_tokens: 4000, messages: [{ role: "user", content: [...parts, { type: "text", text:
         `This is a quotation sent TO City Construction Group (CCG / CLTD). From its letterhead, footer or signature, give the details of the company that SENT it. Look at the whole page, including small print, headers, footers and the sign-off: the sender's own address, phone and email are nearly always there. Copy what is printed; null only for what really isn't there. City Construction Group (One Canada Square, London E14 5AA) is the customer and any site or delivery address is the job, so never give those; never give bank details. contact_name is a person at the sending company (who prepared or signed the quote), not our own staff.\nJSON only: {"company_name":..,"contact_name":..,"contact_role":..,"email":..,"phone":..,"address":"street lines","city":..,"postcode":..,"website":..,"vat_number":..,"company_number":..,"payment_terms":..}` }] }] }),
     })
     if (!r.ok) { const t = `Claude ${r.status}: ${(await r.text()).slice(0, 120)}`; if (OUTAGE.test(t)) throw new Error(t); console.warn("company details:", t); return {} }
@@ -2160,7 +2160,7 @@ ${all.map((r: any) => "- " + r.lesson).join("\n").slice(0, 120000)}`
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: MODEL, max_tokens: 2500, messages: [{ role: "user", content: prompt }] }),
+    body: JSON.stringify({ model: MODEL, max_tokens: 8000, messages: [{ role: "user", content: prompt }] }),
   })
   if (!r.ok) throw new Error(`Claude ${r.status} (learning)`)
   const d = await r.json(); tally(d.usage)
