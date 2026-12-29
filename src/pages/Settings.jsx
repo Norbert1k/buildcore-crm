@@ -337,7 +337,9 @@ export default function Settings() {
     if (error) { setAddError(error.message); setSaving(false); return }
     if (data?.user) {
       const newDivisions = addForm.division === 'both' ? ['construction', 'fitout'] : [addForm.division || division]
-      await supabase.from('profiles').upsert({ id: data.user.id, email: addForm.email.trim(), full_name: addForm.full_name, role: addForm.role, divisions: newDivisions, must_change_password: useTemp })
+      // Signing up alone gives no access: this row is what makes them staff (admins only, checked by the database)
+      const { error: pErr } = await supabase.from('profiles').upsert({ id: data.user.id, email: addForm.email.trim(), full_name: addForm.full_name, role: addForm.role, divisions: newDivisions, must_change_password: useTemp })
+      if (pErr) { setAddError(`The account was made but has no access yet: ${pErr.message}`); setSaving(false); return }
     }
     let sent = null
     if (!useTemp) sent = await requestEmailLink('welcome', addForm.email.trim())
