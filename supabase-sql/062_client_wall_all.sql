@@ -42,8 +42,9 @@ language sql stable security definer set search_path = public as $$
     where f.client_visible is distinct from false and not exists (select 1 from off o where o.project_id = f.project_id and o.sub = f.folder_key)
   )
   select id from tree $$;
-revoke all on function public.client_ids(), public.client_folders() from public, anon;
-grant execute on function public.client_ids(), public.client_folders() to authenticated, service_role;
+revoke all on function public.client_ids(), public.client_folders() from public;
+-- (signed-out visitors may call them too: they get nothing back, rather than an error)
+grant execute on function public.client_ids(), public.client_folders(), public.client_projects(), public.client_docs() to anon, authenticated, service_role;
 
 do $$
 declare r record;
