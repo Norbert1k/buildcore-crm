@@ -30,7 +30,7 @@ function Due({ date, label }) {
   const when = n < 0 ? `${-n} day${n === -1 ? '' : 's'} late` : n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`
   return <span className={`pay-due${n < 0 ? ' late' : n <= 3 ? ' soon' : ''}`}>{label} {formatDate(date)} ({when})</span>
 }
-const STEP = { 'came in': 'Came in', check: 'Checked', approve: 'Approved', paid: 'Marked paid', reject: 'Rejected', reopen: 'Opened again', invoiced: 'Invoice raised', received: 'Money received', close: 'Closed', dates: 'Dates changed' }
+const STEP = { 'came in': 'Came in', check: 'Checked', approve: 'Approved', paid: 'Marked paid', reject: 'Rejected', reopen: 'Opened again', invoiced: 'Invoice raised', received: 'Money received', close: 'Closed', dates: 'Dates changed', 'part paid': 'Part paid', 'amount read': 'Amount read' }
 
 export default function Payments() {
   const { profile } = useAuth()
@@ -133,7 +133,7 @@ function Row({ r, job, people, me, approver, approverNames, canWork, onDone }) {
       </button>
       <div className="pay-dates">
         {pay ? (<>
-          {['new', 'checked'].includes(r.status) && <Due date={r.notice_by} label="Our notice by" />}
+          {['new', 'checked'].includes(r.status) && (r.notice_by ? <Due date={r.notice_by} label="Our notice by" /> : <Due date={r.final_date} label="Pay by" />)}
           {r.status === 'approved' && <Due date={r.final_date} label="Pay by" />}
         </>) : r.status === 'new' && <Due date={r.notice_by} label="Invoice by" />}
       </div>
@@ -145,8 +145,8 @@ function Row({ r, job, people, me, approver, approverNames, canWork, onDone }) {
             {r.gross_to_date != null && <div><dt>Total to date</dt><dd>{money(r.gross_to_date)}</dd></div>}
             {r.invoice_number && <div><dt>Our invoice</dt><dd>{r.invoice_number}, {money(r.invoice_amount)}</dd></div>}
             <div><dt>Came in</dt><dd>{formatDate(r.received_on)}</dd></div>
-            {pay && <div><dt>Our notice by</dt><dd>{formatDate(r.notice_by)}</dd></div>}
-            {pay && <div><dt>Final date to pay</dt><dd>{formatDate(r.final_date)}</dd></div>}
+            {pay && r.notice_by && <div><dt>Our notice by</dt><dd>{formatDate(r.notice_by)}</dd></div>}
+            {pay && r.final_date && <div><dt>{r.notice_by ? 'Final date to pay' : 'Pay by'}</dt><dd>{formatDate(r.final_date)}</dd></div>}
             {r.checked_by && <div><dt>Checked by</dt><dd>{people[r.checked_by]}, {formatDate(r.checked_at)}</dd></div>}
             {r.approved_by && <div><dt>Approved by</dt><dd>{people[r.approved_by]}, {formatDate(r.approved_at)}</dd></div>}
           </dl>
