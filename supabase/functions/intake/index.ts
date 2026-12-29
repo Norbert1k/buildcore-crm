@@ -545,6 +545,7 @@ async function choosePlace(projectId: string, baseKey: string, item: any, g: any
   const walk = (parent: string, prefix: string, depth: number) => {
     if (depth > 8) return
     for (const f of all.filter((r: any) => r.parent_key === parent).sort((a: any, b: any) => String(a.label).localeCompare(String(b.label), undefined, { numeric: true }))) {
+      if (/^\W*\d*\W*recovered\b/i.test(f.label)) continue      // old files brought back for a person to sort: nothing new goes in
       const path = prefix ? `${prefix} / ${f.label}` : f.label
       tree.push({ key: f.folder_key, path, label: f.label })
       walk(f.folder_key, path, depth + 1)
