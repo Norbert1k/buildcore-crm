@@ -247,8 +247,10 @@ async function match(until: number) {
   for (const s of lib as any[]) { s._t = toks(s.search); s._f = flat(s.search); s._at = String(s.reading?.read_at || s.created_at); s._u = used.get(s.id) || 0; for (const w of s._t) seenIn.set(w, (seenIn.get(w) || 0) + 1) }
   const newest = Math.max(...(lib as any[]).map(s => new Date(s._at).getTime()))
   let n = 0
-  for (const rows of groupBy((await open(["sheet", "ask"])).filter((r: any) => !r.matched_at || new Date(r.matched_at).getTime() < newest))) {
-    if (Date.now() > until || budgetLeft <= 0) break
+  const queue = groupBy((await open(["sheet", "ask"])).filter((r: any) => !r.matched_at || new Date(r.matched_at).getTime() < newest))
+  await Promise.all([0, 1, 2, 3].map(async () => {
+  while (queue.length && Date.now() < until && budgetLeft > 0) {
+    const rows = queue.shift()!
     // Only sheets that arrived since these were last compared
     const since = rows.some(r => !r.matched_at) ? 0 : Math.min(...rows.map(r => new Date(r.matched_at).getTime()))
     const maker = [...toks(rows[0].maker)], fam = [...toks(rows[0].family)].filter(w => !maker.includes(w))
@@ -265,8 +267,9 @@ async function match(until: number) {
       await link(hits); n += hits.length
       const left = rows.filter(r => !hits.some(h => h.m.id === r.id)).map(r => r.id)
       if (left.length) await sb.from("job_materials").update({ matched_at: now() }).in("id", left)
-    } catch (e) { if (e instanceof Transient) break; console.warn("match", (e as Error).message) }
+    } catch (e) { if (e instanceof Transient) { queue.length = 0; break } console.warn("match", (e as Error).message) }
   }
+  }))
   return n
 }
 
