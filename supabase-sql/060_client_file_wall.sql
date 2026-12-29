@@ -9,12 +9,20 @@
 -- every folder above it are visible · its section isn't switched off · and it sits in a
 -- section the portal has (01–06, CSA, cashflow, surveys & reports, meetings).
 
+-- The jobs a client login may open. Someone can belong to two clients: each
+-- membership has its own list (no list = all of that client's jobs).
+create or replace function public.client_projects() returns setof uuid
+language sql stable security definer set search_path = public as $$
+  select p.id from client_users m join projects p on p.client_id = m.client_id
+  where m.user_id = auth.uid() and m.is_active and coalesce(p.status, '') not in ('tender', 'cancelled')
+    and (not exists (select 1 from client_user_project_access a where a.client_user_id = m.id)
+      or exists (select 1 from client_user_project_access a where a.client_user_id = m.id and a.project_id = p.id))
+$$;
+
 create or replace function public.client_docs() returns table (id uuid, path text)
 language sql stable security definer set search_path = public as $$
   with recursive pj as (
-    select p.id from projects p
-    where p.client_id in (select client_id from client_users where user_id = auth.uid() and is_active)
-      and coalesce(p.status, '') not in ('tender', 'cancelled') and client_user_can_access_project(p.id)
+    select distinct x.id from client_projects() x(id)
   ), off as (
     select v.project_id, v.folder_key, coalesce(v.subfolder_key, '') sub from project_template_folder_visibility v join pj on pj.id = v.project_id where v.client_visible = false
   ), tree as (
@@ -44,10 +52,10 @@ language sql stable security definer set search_path = public as $$
   union all
   select 'company-docs/' || ph.storage_path from project_photos ph
     join project_photo_folder_visibility v on v.project_id = ph.project_id and v.folder_slug = ph.folder_slug and v.client_visible
-    where ph.storage_path is not null and ph.project_id in (select p.id from projects p where client_user_can_access_project(p.id))
+    where ph.storage_path is not null and ph.project_id in (select client_projects())
 $$;
-revoke all on function public.client_docs(), public.client_files() from public, anon;
-grant execute on function public.client_docs(), public.client_files() to authenticated, service_role;
+revoke all on function public.client_projects(), public.client_docs(), public.client_files() from public, anon;
+grant execute on function public.client_projects(), public.client_docs(), public.client_files() to authenticated, service_role;
 
 drop policy if exists "client wall" on public.project_doc_files;
 create policy "client wall" on public.project_doc_files as restrictive for all to authenticated
@@ -55,8 +63,8 @@ create policy "client wall" on public.project_doc_files as restrictive for all t
 
 drop policy if exists "client wall" on public.project_photos;
 create policy "client wall" on public.project_photos as restrictive for all to authenticated
-  using ((select public.is_crm_staff()) or exists (select 1 from public.project_photo_folder_visibility v
-    where v.project_id = project_photos.project_id and v.folder_slug = project_photos.folder_slug and v.client_visible));
+  using ((select public.is_crm_staff()) or (project_id in (select public.client_projects()) and exists (select 1 from public.project_photo_folder_visibility v
+    where v.project_id = project_photos.project_id and v.folder_slug = project_photos.folder_slug and v.client_visible)));
 
 drop policy if exists "client wall" on public.progress_reports;
 create policy "client wall" on public.progress_reports as restrictive for all to authenticated
@@ -68,11 +76,11 @@ create policy "client wall" on public.progress_report_photos as restrictive for 
 
 drop policy if exists "client wall" on public.programmes;
 create policy "client wall" on public.programmes as restrictive for all to authenticated
-  using ((select public.is_crm_staff()) or public.client_user_can_access_project(project_id));
+  using ((select public.is_crm_staff()) or project_id in (select public.client_projects()));
 
 drop policy if exists "client wall" on public.programme_versions;
 create policy "client wall" on public.programme_versions as restrictive for all to authenticated
-  using ((select public.is_crm_staff()) or exists (select 1 from public.programmes p where p.id = programme_versions.programme_id and public.client_user_can_access_project(p.project_id)));
+  using ((select public.is_crm_staff()) or exists (select 1 from public.programmes p where p.id = programme_versions.programme_id and p.project_id in (select public.client_projects())));
 
 -- Stored files, every bucket; clients never upload, change or delete
 drop policy if exists "client wall" on storage.objects;
