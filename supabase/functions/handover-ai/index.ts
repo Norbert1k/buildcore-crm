@@ -9,6 +9,8 @@
 //                    the CCG standard layout (examples.json is the reference).
 //                    Returns { status: 'ok', packs: { om, tenant? } } or
 //                    { status: 'insufficient', missing: [...] }.
+//   action 'weekly'  { project_id, building }  (database timer only)
+//                    Rebuilds that job's draft and saves it. Never issues one.
 //
 // Never deletes or moves files. Deploy: supabase functions deploy handover-ai
 // Secrets: ANTHROPIC_API_KEY (already set), SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
@@ -218,6 +220,12 @@ async function compose(sb: any, body: any) {
     ...(hs || []).filter((f: any) => f.ai && !f.ai.error && f.origin !== "om_builder" && f.folder_key !== "_inbox").map((f: any) => slim({ table: "hs_files", id: f.id, file: f.file_name, ...f.ai })),
     ...(docs || []).filter((f: any) => f.ai && !f.ai.error).map((f: any) => slim({ table: "project_doc_files", id: f.id, file: f.file_name, ...f.ai })),
   ]
+  // The same document filed twice is described once
+  const seen = new Set<string>()
+  for (let i = readings.length - 1; i >= 0; i--) {
+    const r = readings[i], k = [r.title, r.issuer, r.reference, r.dates?.issued].map(x => String(x || "").toLowerCase().trim()).join("|")
+    if (r.title && seen.has(k)) readings.splice(i, 1); else seen.add(k)
+  }
   const useful = readings.filter(r => r.client_facing !== false && !["other", "photo"].includes(r.doc_type))
   if (useful.length < 3) return json({ status: "insufficient", missing: ["manufacturer guarantees or O&M manuals", "drawings", "certificates or data sheets"] })
 
@@ -266,6 +274,27 @@ each { letter, title, source, note, file: { table, id } } using ids from the rea
   return json({ status: "ok", packs, building: bld, composed_at: new Date().toISOString(), model: MODEL })
 }
 
+// The Friday draft: same options and decisions as the screen, saved the way the screen saves it
+async function weekly(sb: any, body: any) {
+  const bkey = String(body.building || "")
+  const { data: pk } = await sb.from("om_packs").select("*").eq("project_id", body.project_id).eq("building", bkey).maybeSingle()
+  const { data: p } = await sb.from("projects").select("project_name, pc_date").eq("id", body.project_id).maybeSingle()
+  if (!pk || !p) return json({ error: "No O&M set up for this job" }, 404)
+  const ov = p.pc_date && !pk.overrides?.practical_completion ? { ...(pk.overrides || {}), practical_completion: String(p.pc_date).slice(0, 10).split("-").reverse().join("/") } : (pk.overrides || {})
+  const o = pk.options || {}
+  const res = await compose(sb, { project_id: body.project_id, options: o, overrides: ov, ...(bkey ? { building: { key: bkey, name: body.building_name } } : {}) })
+  const out = await res.json()
+  const label = `${String(p.project_name).trim()}${body.building_name ? ` — ${body.building_name}` : ""}`
+  const alert = (title: string, detail: string) => sb.from("crm_alerts").upsert({ key: `om_weekly:${body.project_id}:${bkey}`, project_id: body.project_id, kind: "om_weekly", severity: "info", title, detail, action_label: "Handover", action_url: `/projects/${body.project_id}?tab=handover`, status: "open", last_seen: new Date().toISOString() }, { onConflict: "key" })
+  if (out.status !== "ok") { await alert(`O&M not ready to draft — ${label}`, `Still needs ${(out.missing || []).join(", ")}.`); return json(out) }
+  const key = JSON.stringify({ t: o.type, w: !!o.warranty, te: !!o.tenant, g: !!o.golden_thread, b: o.building || {}, o: ov })
+  const { error } = await sb.from("om_packs").update({ draft: { ...out, key }, draft_at: new Date().toISOString() }).eq("id", pk.id)
+  if (error) throw new Error(error.message)
+  const gaps = (JSON.stringify(out.packs).match(/To confirm/g) || []).length
+  await alert(`O&M draft updated — ${label}`, gaps ? `${gaps} detail${gaps === 1 ? "" : "s"} still marked “To confirm”. Open the Handover to see them.` : "Nothing left to confirm. Check it and press Issue when ready.")
+  return json({ status: "ok", gaps })
+}
+
 const STAFF = ["admin", "project_manager", "operations_manager", "project_director", "director_viewer", "accountant", "site_manager", "document_controller", "viewer"]
 const LEADS = ["admin", "project_manager", "operations_manager", "project_director"]
 
@@ -282,6 +311,7 @@ Deno.serve(async (req: Request) => {
       const { data: st } = await sb.from("intake_settings").select("cron_token").eq("id", 1).maybeSingle()
       if (!st?.cron_token || intakeKey !== st.cron_token) return json({ error: "Bad key" }, 401)
       const body = await req.json()
+      if (body.action === "weekly") return await weekly(sb, body)
       if (body.action !== "read" || body.table !== "hs_files") return json({ error: "Only handover reads" }, 403)
       return await read(sb, body)
     }
