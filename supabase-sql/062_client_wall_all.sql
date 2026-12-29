@@ -16,7 +16,9 @@ begin
   loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists "client wall" on public.%I', t);
-    execute format('create policy "client wall" on public.%I as restrictive for all to anon, authenticated using ((select public.is_crm_staff())) with check ((select public.is_crm_staff()))', t);
+    -- profiles: called directly, because its own rules look profiles up again and a sub-select there loops
+    execute format('create policy "client wall" on public.%I as restrictive for all to anon, authenticated using (%s) with check (%s)', t,
+      case t when 'profiles' then 'public.is_crm_staff()' else '(select public.is_crm_staff())' end, case t when 'profiles' then 'public.is_crm_staff()' else '(select public.is_crm_staff())' end);
   end loop;
 end $$;
 
@@ -99,7 +101,12 @@ language plpgsql security definer set search_path = public as $$
 begin
   return new;
 end $$;
+create or replace function public.is_crm_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from profiles where id = auth.uid() and role = 'admin') $$;
+revoke all on function public.is_crm_admin() from public, anon;
+grant execute on function public.is_crm_admin() to authenticated, service_role;
 drop policy if exists "Admins can insert profiles" on public.profiles;
 create policy "Admins can insert profiles" on public.profiles for insert to authenticated
-  with check (public.current_user_role() = 'admin');
+  with check (public.is_crm_admin());
 notify pgrst, 'reload schema';
