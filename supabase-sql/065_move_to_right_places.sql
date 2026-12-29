@@ -49,9 +49,9 @@ begin
         values (f.id, f.project_id, v_ps, v_key, f.file_name, f.file_size, f.storage_path, 'received', 'Filed from email (Inbox)' || coalesce(', from ' || (f.meta->>'sender'), ''), f.created_at);
       perform set_config('app.moving_files', 'off', true);
     end if;
-    alter table project_doc_files disable trigger filing_record;
-    delete from project_doc_files where id = f.id;
-    alter table project_doc_files enable trigger filing_record;
+    perform set_config('app.moving_files', 'on', true);
+    delete from project_doc_files where id = f.id;        -- its place in the list only: the file itself is now the subcontractor's entry above
+    perform set_config('app.moving_files', 'off', true);
     insert into file_history (project_id, area, item, item_id, event, name, from_path, to_path, actor_name, by_agent)
       select f.project_id, 'documents', 'file', v_new, 'moved', f.file_name, v_from, sub_path(x.project_sub_id, x.folder_key) || case when v_twin is not null then ' (exact copy of ' || x.file_name || ', already there)' else '' end, 'Filing agent', true
         from project_sub_files x where x.id = v_new;

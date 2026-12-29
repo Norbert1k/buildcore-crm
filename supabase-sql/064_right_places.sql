@@ -118,5 +118,9 @@ end $$;
 drop trigger if exists filing_record on public.project_sub_files;
 create trigger filing_record after insert or delete or update of file_name, folder_key, storage_path, project_sub_id on public.project_sub_files
   for each row execute function public.log_sub_filing();
+-- A file handed from the job's Documents to a subcontractor's folder is one "moved" line, not a delete and an add
+drop trigger if exists filing_record on public.project_doc_files;
+create trigger filing_record after insert or delete or update of file_name, folder_key, subfolder_key, storage_path, project_id on public.project_doc_files
+  for each row when (coalesce(current_setting('app.moving_files', true), '') <> 'on') execute function public.log_filing();
 revoke execute on function public.sub_path(uuid, text), public.log_sub_filing() from public, anon, authenticated;
 notify pgrst, 'reload schema';
