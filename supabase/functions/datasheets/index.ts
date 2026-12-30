@@ -511,7 +511,8 @@ async function prepareRequests() {
     if ([...asked].some(a => { const [q, c] = a.split("|"); return q === pid && (c === ck || (Math.min(c.length, ck.length) >= 5 && (c.startsWith(ck.slice(0, 10)) || ck.startsWith(c.slice(0, 10))))) })) continue
     // "Carpet to flat 12", "Carpet to flat 13"… is one line, not twenty
     const fam = new Map<string, any[]>()
-    for (const r of list) { const f = r.need === "ask" && r.family ? flat(r.family) : flat(r.product).slice(0, 40); if (!fam.has(f)) fam.set(f, []); fam.get(f)!.push(r) }
+    const codes = new Set<string>()     // the same code written two ways is one product
+    for (const r of list) { const c = flat(String(r.code || "").split("/")[0]); if (c.length >= 4) { if (codes.has(c)) continue; codes.add(c) } const f = r.need === "ask" && r.family ? flat(r.family) : flat(r.product).slice(0, 40); if (!fam.has(f)) fam.set(f, []); fam.get(f)!.push(r) }
     const one = (r: any) => `${str(r.product, 110)}${r.code ? ` (${str(r.code, 30)})` : ""}`
     const items = [...fam.values()].flatMap(v => { const u = [...new Map(v.map(r => [flat(r.product), one(r)])).values()]; return u.length > 3 ? [`${str(v[0].family, 80)}: ${u.length} items, for example ${u[0]}`] : u }).slice(0, 40)
     if (!isEmail(tidy((u || s)?.email)) && items.length < 3 && !list.some((r: any) => r.safety)) continue   // a one-off from Amazon isn't worth chasing
