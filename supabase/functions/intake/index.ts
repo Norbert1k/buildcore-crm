@@ -211,6 +211,7 @@ async function trickyEmail(item: any, text: string): Promise<{ key: string; why:
     return { key: "lookalike", why: `was sent from ${dom}, which is one letter away from ${k}. Treat it as fake until you've rung them`, stop: true }
   }
   if (/\b(ignore|disregard|forget)\b.{0,40}\b(previous|prior|above|earlier|all)\b.{0,30}\b(instructions?|prompts?|rules)\b|\bsystem prompt\b/i.test(own) && /\b(AI|A\.I\.|assistant|chat ?bot|language model|system prompt|prompts?|Clara)\b/.test(own)) return { key: "ai_trick", why: "contains wording meant to trick an AI system", stop: true }
+  if (/\b(ignore|disregard|forget)\b.{0,40}\binstructions?\b.{0,60}\b(approve|pay|transfer|delete|forward)\b/i.test(own)) return { key: "ai_trick", why: "asks to drop earlier instructions and approve, pay or send something", stop: false }
   if (/\b(verify|confirm|validate|re-?activate|unlock)\b.{0,30}\b(your|the)\b.{0,20}\b(password|mailbox|e-?mail account|microsoft|office ?365)\b|\bpassword\b.{0,30}\b(expires?|expired|expiring)\b/i.test(own) && /https?:\/\//i.test(own)) return { key: "phishing", why: "asks for a password or sign-in through a link", stop: true }
   // Firms' own footers warn about this ("we will never change our bank details"): those aren't it
   const pay = own.match(/\b(new|changed?|updated?|revised|different|amended)\b.{0,40}\b(bank(ing)?|account(?! manager)|payment|sort code)\b.{0,15}\b(details?|information|account|numbers?)\b|\bbank(ing)? details?\b.{0,30}\b(have|has)\b.{0,12}\b(changed|been updated|moved)\b/i)
