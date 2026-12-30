@@ -439,21 +439,24 @@ function letter(r: any, job: any, again: number) {
   const hi = first(r.to_name) ? `Hi ${first(r.to_name)},` : "Hello,"
   const place = `${String(job.project_name).trim()}${job.postcode ? ` (${job.postcode})` : ""}`
   const list = arr(r.items).slice(0, 40).map((x: string) => `- ${x}`).join("\n")
+  const lead = job.lead ? `${job.lead} with` : "with"
+  const intro = again ? "" : `I'm Clara, the digital assistant at City Construction Group. I'm helping ${lead} the operation and maintenance manual for ${place}. `
   const why = r.kind === "supplier"
-    ? `We're putting together the operation and maintenance manual for ${place}, and we can't find a datasheet for some of the products you supplied:`
-    : `We're putting together the operation and maintenance manual for ${place}. To finish your section, we need these from you, where they apply to what you installed:`
+    ? `${intro}${again ? `We still need datasheets for ${place}, for these products you supplied:` : "We can't find a datasheet for some of the products you supplied. Could you send us these, please?"}`
+    : `${intro}${again ? `To finish your section of the manual for ${place}, we still need these, where they apply to what you installed:` : "To finish your section, could you send us these, please, where they apply to what you installed?"}`
   const open = again ? `Just following up on our earlier email, as we don't seem to have received these yet.\n\n` : ""
   const end = r.kind === "supplier" ? "If you don't hold one, the manufacturer and exact product name would be enough for us to find it." : "If you've already sent some of these to someone here, just say who and we'll pick them up."
-  return `${hi}\n\n${open}${why}\n\n${list}\n\nPDFs by reply are perfect. ${end}\n\nThank you for your help.\n\nCity Construction Group\nOne Canada Square, Canary Wharf, London E14 5AA\n0203 948 1930`
+  return `${hi}\n\n${open}${why}\n\n${list}\n\nPDFs by reply are perfect. ${end}\n\nThank you for your help.\n\nKind regards`
 }
 
 async function prepareRequests() {
   const [{ data: st }, { data: jobs }, { data: people }, { data: subs }, { data: ps }, { data: sups }, { data: had }] = await Promise.all([
     sb.from("datasheet_settings").select("*").eq("id", 1).single(), sb.from("projects").select("id, project_name, postcode, end_date, status, project_manager_id, project_director_id"),
-    sb.from("profiles").select("id, email"), sb.from("subcontractors").select("id, company_name, contact_name, email, trade"), sb.from("project_subcontractors").select("project_id, subcontractor_id, category, status, trade_on_project, completed_on"),
+    sb.from("profiles").select("id, email, full_name"), sb.from("subcontractors").select("id, company_name, contact_name, email, trade"), sb.from("project_subcontractors").select("project_id, subcontractor_id, category, status, trade_on_project, completed_on"),
     sb.from("suppliers").select("id, company_name, contact_name, email"), sb.from("doc_requests").select("id, project_id, kind, company_key, status, times, sent_at, asked, changed_by")])
   const mail = new Map(arr(people).map((p: any) => [p.id, String(p.email || "").toLowerCase()]))
-  const job = new Map(arr(jobs).map((p: any) => [p.id, p]))
+  const called = new Map(arr(people).map((p: any) => [p.id, first(p.full_name)]))
+  const job = new Map(arr(jobs).map((p: any) => [p.id, { ...p, lead: called.get(p.project_manager_id) || called.get(p.project_director_id) || "" }]))
   const copy = (p: any) => [...new Set([mail.get(p.project_manager_id), mail.get(p.project_director_id), ...arr(st.always_cc).map((x: string) => x.toLowerCase())].filter(isEmail))] as string[]
   const reply = (p: any) => (isEmail(st.reply_mailbox) ? [st.reply_mailbox] : copy(p).slice(0, 3))
   const key = (a: any) => `${a.project_id}|${a.kind}|${a.company_key}`
@@ -519,12 +522,16 @@ async function prepareRequests() {
   return n
 }
 
-async function send(r: any, to: string[], cc: string[], from: string, body: string, subject: string) {
+async function send(r: any, to: string[], cc: string[], from: string, text: string, subject: string, kind = "request") {
   if (!RESEND) throw new Error("Email isn't set up")
+  const { data: sg } = await sb.from("datasheet_settings").select("signature, signature_html").eq("id", 1).single()
+  const body = `${text.trimEnd()}\n\n${sg?.signature || "City Construction Group"}`
+  const record = (ok: boolean, note: string | null = null) => sb.from("assistant_emails").insert({ kind, project_id: r.project_id || null, to_emails: to, cc_emails: cc, subject, body, ok, note })
   const res = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${RESEND}`, "Content-Type": "application/json" },
     body: JSON.stringify({ from, to, ...(cc.length ? { cc } : {}), reply_to: arr(r.reply_to), subject, text: body,
-      html: `<div style="font-family:Calibri,Arial,sans-serif;font-size:15px;line-height:1.5;color:#222">${esc(body).replace(/((?:^- .*(?:\n|$))+)/gm, m => `<ul style="margin:0 0 4px;padding-left:20px">${m.trim().split("\n").map(l => `<li>${l.slice(2)}</li>`).join("")}</ul>\n`).split(/\n{2,}/).map(p => p.startsWith("<ul") ? p : `<p style="margin:0 0 12px">${p.trim().replace(/\n/g, "<br>")}</p>`).join("")}</div>` }) })
-  if (!res.ok) throw new Error(`Email service said ${res.status}: ${(await res.text()).slice(0, 160)}`)
+      html: `<div style="font-family:Calibri,Arial,sans-serif;font-size:15px;line-height:1.5;color:#222">${esc(sg?.signature_html ? text.trimEnd() : body).replace(/((?:^- .*(?:\n|$))+)/gm, m => `<ul style="margin:0 0 4px;padding-left:20px">${m.trim().split("\n").map(l => `<li>${l.slice(2)}</li>`).join("")}</ul>\n`).split(/\n{2,}/).map(p => p.startsWith("<ul") ? p : `<p style="margin:0 0 12px">${p.trim().replace(/\n/g, "<br>")}</p>`).join("")}${sg?.signature_html || ""}</div>` }) })
+  if (!res.ok) { const why = `Email service said ${res.status}: ${(await res.text()).slice(0, 160)}`; await record(false, why); throw new Error(why) }
+  await record(true)
 }
 async function requests() {
   const { data: st } = await sb.from("datasheet_settings").select("*").eq("id", 1).single()
@@ -575,6 +582,15 @@ Deno.serve(async (req: Request) => {
     if (body.action === "file") return json({ ok: true, filed: await fileSheets(Date.now() + 40_000) })
     if (body.action === "requests" && key) return json(await requests())
     if (body.action === "prepare") return json({ ok: true, prepared: await prepareRequests() })
+    // A note to our own team. Only the database can ask for it, and only cltd.co.uk addresses get it
+    if (body.action === "team" && key) {
+      const own = (l: unknown) => arr(l).map(x => String(x).trim().toLowerCase()).filter(e => /^[^\s@]+@cltd\.co\.uk$/.test(e))
+      const to = own(body.to), cc = own(body.cc).filter(e => !to.includes(e))
+      if (!to.length || !str(body.subject) || !body.text) return json({ error: "Needs to, subject and text" }, 400)
+      const { data: st } = await sb.from("datasheet_settings").select("from_email").eq("id", 1).single()
+      await send({ reply_to: own(body.reply_to) }, to, cc, st!.from_email, String(body.text), String(body.subject), "team")
+      return json({ ok: true, to, cc })
+    }
     if (body.action === "preview") {
       const { data: r } = await sb.from("doc_requests").select("*").eq("id", body.id).maybeSingle()
       const { data: st } = await sb.from("datasheet_settings").select("from_email").eq("id", 1).single()
