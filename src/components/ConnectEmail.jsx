@@ -39,12 +39,12 @@ export default function ConnectEmail() {
     setBusy(true); try { await call({ action: 'disconnect' }); setMsg('Disconnected.'); load() } catch (e) { setMsg(e.message) } setBusy(false)
   }
 
-  if (box === undefined) return null
+  if (!box) return null      // only for people whose mailbox Norbert has agreed to connect
   return (
     <div className="card card-pad">
       <div style={{ fontWeight: 600, marginBottom: 4 }}>My email</div>
       <p style={{ fontSize: 13.5, color: 'var(--text2)', margin: '0 0 12px' }}>
-        Connect your Outlook so orders, certificates, drawings and other job papers you receive reach the CRM by themselves. It can only read: it can’t send, move or delete anything. Emails marked private, and HR or medical ones, are left out.
+        Connect your Outlook so orders, certificates, drawings and other job papers you receive reach the CRM by themselves. The CRM only reads it: it never sends, moves or deletes anything. Emails marked private, and HR or medical ones, are left out.
       </p>
       {step ? (
         <div>

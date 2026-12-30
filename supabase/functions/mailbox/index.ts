@@ -222,6 +222,8 @@ Deno.serve(async (req: Request) => {
       if (!/@cltd\.co\.uk$/.test(address)) return json({ error: "Only cltd.co.uk mailboxes" }, 400)
       if (address === CLARA ? !(key || me?.role === "admin") : address !== String(me?.email || "").toLowerCase()) return json({ error: "You can only connect your own mailbox" }, 403)
       if (body.action === "check") return json(await check(address))
+      // Colleagues are added to `mailboxes` first, once Norbert has agreed it
+      if (address !== CLARA && !(await sb.from("mailboxes").select("id").eq("address", address).eq("mode", "read").maybeSingle()).data) return json({ error: "Ask Norbert to add your mailbox first" }, 403)
       if (me) await sb.from("mailboxes").upsert({ address, mode: address === CLARA ? "manage" : "read", person: address === CLARA ? "Clara Marsh" : me.full_name }, { onConflict: "address" })
       return json(await connect(address, address === CLARA ? "manage" : "read"))
     }
