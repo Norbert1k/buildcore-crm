@@ -187,7 +187,7 @@ const PUBLIC_MAIL = /^(gmail|googlemail|hotmail|outlook|live|yahoo|icloud|me|aol
 async function ourContacts() {
   if (knownDomains) return knownDomains
   const [a, b, c] = await Promise.all([sb.from("subcontractors").select("email").limit(1000), sb.from("suppliers").select("email").limit(1000), sb.from("profiles").select("email").limit(1000)])
-  knownDomains = new Set(["cltd.co.uk", ...[...(a.data || []), ...(b.data || []), ...(c.data || [])].map((x: any) => String(x.email || "").trim().toLowerCase().split("@")[1]).filter(d => d && !PUBLIC_MAIL.test(d))])
+  knownDomains = new Set(["cltd.co.uk", ...[...(a.data || []), ...(b.data || []), ...(c.data || [])].map((x: any) => String(x.email || "").replace(/\s+/g, "").toLowerCase().split("@")[1]).filter(d => d && !PUBLIC_MAIL.test(d))])
   return knownDomains
 }
 function oneOff(a: string, b: string) {      // one letter added, missing, changed or swapped
@@ -204,7 +204,12 @@ async function trickyEmail(item: any, text: string): Promise<{ key: string; why:
   const own = text.split(/\n\s*(?:From:|-{3,}\s*Original|On .{5,80} wrote:)/i).slice(0, 2).join("\n").slice(0, 6000)
   const known = await ourContacts()
   if (!known.has(dom) && !PUBLIC_MAIL.test(dom)) for (const k of known) if (k.length >= 7 && (oneOff(dom, k) || plainLetters(dom) === plainLetters(k)))
+  {
+    // Someone we've been getting emails from for weeks is real: the typo is in our own contact list
+    const { data: before } = await sb.from("intake_items").select("id").like("file_name", `%@${dom} - %`).lt("created_at", new Date(Date.now() - 14 * 864e5).toISOString()).limit(1)
+    if (before?.length) break
     return { key: "lookalike", why: `was sent from ${dom}, which is one letter away from ${k}. Treat it as fake until you've rung them`, stop: true }
+  }
   if (/\b(ignore|disregard|forget)\b.{0,40}\b(previous|prior|above|earlier|all)\b.{0,30}\b(instructions?|prompts?|rules)\b|\bsystem prompt\b/i.test(own)) return { key: "ai_trick", why: "contains wording meant to trick an AI system", stop: true }
   if (/\b(verify|confirm|validate|re-?activate|unlock)\b.{0,30}\b(your|the)\b.{0,20}\b(password|mailbox|e-?mail account|microsoft|office ?365)\b|\bpassword\b.{0,30}\b(expires?|expired|expiring)\b/i.test(own) && /https?:\/\//i.test(own)) return { key: "phishing", why: "asks for a password or sign-in through a link", stop: true }
   if (/\b(new|changed?|updated?|revised|different|amended)\b.{0,40}\b(bank(ing)?|account(?! manager)|payment|sort code)\b.{0,15}\b(details?|information|account|numbers?)\b|\bbank(ing)? details?\b.{0,30}\b(have|has)\b.{0,12}\b(changed|been updated|moved)\b/i.test(own)) return { key: "bank", why: "says bank or payment details have changed. Ring them on a number you already hold before anyone pays", stop: false }
