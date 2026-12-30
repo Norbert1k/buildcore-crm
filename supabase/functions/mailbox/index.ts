@@ -12,7 +12,9 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0"
 import { createHash } from "node:crypto"
 
-const TENANT = "96afb079-3c36-43c7-b307-f246e1db5f6a", CLIENT = "ff0bd019-1073-4260-8846-554c7527071b"
+const TENANT = "96afb079-3c36-43c7-b307-f246e1db5f6a"
+// Two separate Microsoft connections: colleagues use one that can only read
+const CLIENTS = { manage: "ff0bd019-1073-4260-8846-554c7527071b", read: "1ed064ae-64bc-4b8b-bcb9-75261cc3a820" } as Record<string, string>
 const AUTH = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0`, GRAPH = "https://graph.microsoft.com/v1.0"
 const SCOPES = { manage: "offline_access User.Read Mail.ReadWrite Mail.Send", read: "offline_access User.Read Mail.Read" } as Record<string, string>
 const MODEL = Deno.env.get("CLAUDE_MODEL") || "claude-sonnet-5-5"
@@ -26,7 +28,7 @@ const safe = (n: string, max = 120) => String(n || "").replace(/[—–]/g, "-")
 
 // ── Signing in ───────────────────────────────────────────────────────────────
 async function connect(address: string, mode: string) {
-  const r = await (await fetch(`${AUTH}/devicecode`, form({ client_id: CLIENT, scope: SCOPES[mode] }))).json()
+  const r = await (await fetch(`${AUTH}/devicecode`, form({ client_id: CLIENTS[mode], scope: SCOPES[mode] }))).json()
   if (!r.device_code) throw new Error(r.error_description?.split("\r\n")[0] || "Microsoft didn't start the sign-in")
   await sb.from("mailboxes").upsert({ address, mode, pending: { device_code: r.device_code, until: Date.now() + r.expires_in * 1000 } }, { onConflict: "address" })
   return { code: r.user_code, link: r.verification_uri || "https://microsoft.com/devicelogin", minutes: Math.floor(r.expires_in / 60) }
@@ -36,7 +38,7 @@ async function check(address: string) {
   if (!m) return { connected: false }
   if (!m.pending) return { connected: !!m.connected_at }
   if (Date.now() > m.pending.until) return { connected: !!m.connected_at, expired: true }
-  const r = await (await fetch(`${AUTH}/token`, form({ client_id: CLIENT, grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: m.pending.device_code }))).json()
+  const r = await (await fetch(`${AUTH}/token`, form({ client_id: CLIENTS[m.mode], grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: m.pending.device_code }))).json()
   if (r.error === "authorization_pending" || r.error === "slow_down") return { connected: false, waiting: true }
   if (!r.refresh_token) { await sb.from("mailboxes").update({ pending: null }).eq("id", m.id); throw new Error(r.error_description?.split("\r\n")[0] || "The sign-in didn't finish") }
   // It has to be that person's own mailbox, not whoever happened to be signed in
@@ -47,7 +49,7 @@ async function check(address: string) {
   return { connected: true }
 }
 async function tokenFor(m: any): Promise<string> {
-  const r = await (await fetch(`${AUTH}/token`, form({ client_id: CLIENT, grant_type: "refresh_token", refresh_token: m.refresh_token, scope: SCOPES[m.mode] }))).json()
+  const r = await (await fetch(`${AUTH}/token`, form({ client_id: CLIENTS[m.mode], grant_type: "refresh_token", refresh_token: m.refresh_token, scope: SCOPES[m.mode] }))).json()
   if (!r.access_token) {
     await sb.from("crm_alerts").upsert({ key: `mailbox_off:${m.address}`, kind: "mailbox", severity: "urgent", title: `${m.address} needs signing in again`, detail: "The CRM can't read this mailbox. Open Settings and connect it again.", action_label: "Settings", action_url: "/settings", status: "open", last_seen: now() }, { onConflict: "key" })
     throw new Error(r.error_description?.split("\r\n")[0] || "Signed out")

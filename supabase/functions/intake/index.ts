@@ -259,6 +259,7 @@ function revRank(name: string, meta?: any): number | null {
   if (d) { const y = Number(d[3].length === 2 ? "20" + d[3] : d[3]); return Date.UTC(y, Number(d[2]) - 1, Number(d[1])) }
   return null
 }
+const STAFF_PRIVATE = /(?<![a-z0-9])(pay ?slips?|p45|p60|p11d|sick[ -]?(note|pay|leave)|fit note|disciplinary|grievance|redundancy|dismissal|salary|occupational health|private (and|&) confidential)(?![a-z0-9])/i
 const NO_VERSIONING = new Set(["02-payment-application", "03-payment-notice", "05-progress-report"])
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null)
 const isoDate = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null)
@@ -2433,6 +2434,8 @@ async function processItem(item: any, ctx: any, system: string, threshold: numbe
     if (isEmailText(item) && (AUTO_SENDER.test(senderOf(item.file_name)) || CALENDAR_REPLY.test(item.file_name))) {
       return upd({ status: "ignored", reason: CALENDAR_REPLY.test(item.file_name) ? "Calendar reply" : "Automatic email (no-reply / notification)" })
     }
+    // Pay, HR and sickness are nobody's business in here: never downloaded or read, and the name isn't kept
+    if (STAFF_PRIVATE.test(cleanName(item.file_name))) return upd({ status: "ignored", reason: "Private: pay, HR or sickness, not read", file_name: "Private (not read)", source_path: null })
     if (String(item.mime_type || "").startsWith("application/vnd.google-apps.")) {
       return upd({ status: "to_check", reason: "Google Docs/Sheets file — file it by hand" })
     }
