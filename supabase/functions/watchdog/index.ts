@@ -383,7 +383,7 @@ async function run(digest: boolean) {
   // Anything no longer true closes itself — except alerts raised by the Inbox
   // (client PA revisions), which stay until someone ticks them off
   for (const e of (existing || []) as any[]) {
-    if (e.status === "open" && !keys.has(e.key) && !/^(pa_client_rev|safety|om_weekly):/.test(e.key))
+    if (e.status === "open" && !keys.has(e.key) && !/^(pa_client_rev|safety|om_weekly|mail|mailbox_off):/.test(e.key))
       await sb.from("crm_alerts").update({ status: "done", resolved_at: nowIso }).eq("id", e.id)
   }
 
@@ -410,37 +410,11 @@ async function run(digest: boolean) {
   }
 
   // Morning email to admins
-  let emailed = 0
-  if (digest) emailed = await sendDigest()
+  // The daily list to admins has been replaced by Clara's one short email per person (datasheets › digest)
+  const emailed = 0
   return { ok: true, open: found.length, new: fresh.length, emailed, drafted }
 }
 
-async function sendDigest() {
-  const key = Deno.env.get("RESEND_API_KEY")
-  if (!key) return 0
-  const { data: open } = await sb.from("crm_alerts").select("title, detail, severity, action_url").eq("status", "open")
-    .or(`snoozed_until.is.null,snoozed_until.lt.${new Date().toISOString()}`).neq("severity", "info")
-  if (!open?.length) return 0
-  const order = { urgent: 0, soon: 1, info: 2 } as Record<string, number>
-  const rows = open.sort((a: any, b: any) => order[a.severity] - order[b.severity]).map((a: any) =>
-    `<tr><td style="padding:8px 0;border-bottom:1px solid #eee"><span style="display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;background:${a.severity === "urgent" ? "#FCEBEB;color:#A32D2D" : "#FAEEDA;color:#854F0B"}">${a.severity === "urgent" ? "Urgent" : "Soon"}</span>
-      <a href="https://crm.cltd.co.uk${a.action_url || "/"}" style="color:#111;font-weight:600;text-decoration:none;margin-left:6px">${esc(a.title)}</a>
-      <div style="color:#666;font-size:13px;margin-top:2px">${esc(a.detail || "")}</div></td></tr>`).join("")
-  const html = `<div style="font-family:Calibri,Arial,sans-serif;max-width:640px"><h2 style="color:#428B40;margin:0 0 4px">Needs attention today</h2>
-    <div style="color:#666;font-size:13px;margin-bottom:12px">${open.length} item${open.length === 1 ? "" : "s"} across your jobs — <a href="https://crm.cltd.co.uk/">open the CRM</a></div>
-    <table style="width:100%;border-collapse:collapse">${rows}</table></div>`
-  const { data: admins } = await sb.from("profiles").select("email").eq("role", "admin")
-  let n = 0
-  for (const a of admins || []) {
-    if (!a.email) continue
-    const r = await fetch("https://api.resend.com/emails", {
-      method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: "City Construction <noreply@cltd.co.uk>", to: [a.email], subject: `CRM — ${open.length} thing${open.length === 1 ? "" : "s"} need attention`, html }),
-    })
-    if (r.ok) n++
-  }
-  return n
-}
 const esc = (s: string) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!))
 
 // Ask progress-draft to write the report for report_due:<job>:<PA no>

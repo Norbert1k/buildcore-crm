@@ -2315,6 +2315,12 @@ const REVIEWABLE = ["Not sure what this is", "Couldn't tell which job", "Not sur
   "This job has a folder per building", "Probably "]
 const reviewable = (reason: string) => REVIEWABLE.some(r => String(reason || "").startsWith(r))
 
+// Emails from a connected mailbox wait in their own locked bucket until they've been checked
+async function fromMail(path: string) {
+  const { data, error } = await sb.storage.from("mail-in").download(path)
+  if (error || !data) throw new Error("Couldn't open the email's file")
+  return new Uint8Array(await data.arrayBuffer())
+}
 async function fileBytes(item: any): Promise<Uint8Array | null> {
   if (item.staged_path) {
     const { data } = await sb.storage.from(BUCKET).download(item.staged_path)
@@ -2451,7 +2457,7 @@ async function processItem(item: any, ctx: any, system: string, threshold: numbe
       if (twin) return upd({ status: "duplicate", reason: "Exact copy of a file already waiting in To check", filed_to: { label: `Waiting in To check as ${cleanName(twin.file_name)}`, project_id: twin.guess?.project_id || null } })
     }
 
-    const bytes = new Uint8Array(await (await drive(`files/${item.source_file_id}`, { alt: "media" })).arrayBuffer())
+    const bytes = item.source === "mailbox" ? await fromMail(item.source_file_id) : new Uint8Array(await (await drive(`files/${item.source_file_id}`, { alt: "media" })).arrayBuffer())
     // Safety first: a dangerous file or a trick email is never stored, opened or filed
     const bad = await unsafeFile(item.file_name, bytes)
     const trick = !bad && isEmailText(item) ? await trickyEmail(item, new TextDecoder().decode(bytes.subarray(0, 200_000))) : null

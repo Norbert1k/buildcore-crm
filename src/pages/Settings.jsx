@@ -4,6 +4,7 @@ import { supabase, requestEmailLink } from '../lib/supabase'
 import { ROLES, ROLE_PERMISSIONS, sortBy } from '../lib/utils'
 import { Avatar, Pill, Spinner, Modal, Field, IconPlus, IconEdit, PasswordInput, SecretInput, NOT_A_LOGIN } from '../components/ui'
 import { useAuth } from '../lib/auth'
+import ConnectEmail from '../components/ConnectEmail'
 
 // Reusable collapsible section.
 //
@@ -418,6 +419,9 @@ export default function Settings() {
               <button className="btn btn-danger btn-sm" onClick={signOut}>Sign out</button>
             </div>
           </div>
+
+          {/* Your own Outlook, connected read-only */}
+          <ConnectEmail />
 
           {/* Card 2 — Appearance (theme swatches). Heading lives inside the
               card now since it's no longer nested under Profile. */}
