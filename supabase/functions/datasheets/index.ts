@@ -561,7 +561,11 @@ async function factsFor(r: any, job: any): Promise<string> {
   const { data: files } = await sb.from("hs_files").select("file_name, ai").eq("project_id", r.project_id).not("ai", "is", null).limit(1000)
   const k = r.company_key, theirs = arr(files).filter((h: any) => [h.ai?.issuer, h.ai?.parties?.installer].some(c => c && (coKey(c) === k || (k.length >= 5 && coKey(c).startsWith(k.slice(0, 8))))))
   const { data: sub } = r.subcontractor_id ? await sb.from("subcontractors").select("company_name, trade, email, contact_name").eq("id", r.subcontractor_id).maybeSingle() : r.supplier_id ? await sb.from("suppliers").select("company_name, email, contact_name").eq("id", r.supplier_id).maybeSingle() : { data: null }
-  return `Job: ${job?.project_name} (${job?.postcode || "no postcode"}), planned completion ${job?.end_date || "?"}, run by ${job?.lead || "?"}
+  const { data: cover } = r.subcontractor_id ? await sb.from("documents").select("document_type, expiry_date").eq("subcontractor_id", r.subcontractor_id).not("expiry_date", "is", null).order("expiry_date", { ascending: false }).limit(30) : { data: null }
+  const day = (x: string) => new Date(x).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })
+  return `Today: ${day(today())}
+Dated certificates we hold for them: ${arr(cover).map((c: any) => `${String(c.document_type || "document").replace(/_/g, " ")}, runs out ${day(c.expiry_date)}`).join("; ") || "none"}
+Job: ${job?.project_name} (${job?.postcode || "no postcode"}), planned completion ${job?.end_date || "?"}, run by ${job?.lead || "?"}
 Company on file: ${JSON.stringify(sub || { company_name: r.company })}
 They are a ${r.kind === "supplier" ? "supplier: the listed products come from their own invoices and delivery notes to us" : "subcontractor on this job"}
 Asked before: ${r.times || 0} times
