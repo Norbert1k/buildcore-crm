@@ -282,7 +282,9 @@ async function getPdf(url: string): Promise<Uint8Array | null> {
     const r = await fetch(url, { redirect: "follow", signal: c.signal, headers: { "User-Agent": "Mozilla/5.0 (compatible; CCG-Handover/1.0)", Accept: "application/pdf,*/*" } })
     if (!r.ok || !okUrl(r.url || url) || Number(r.headers.get("content-length") || 0) > 25_000_000) return null
     const b = new Uint8Array(await r.arrayBuffer())
-    return b.length > 1000 && b.length <= 25_000_000 && String.fromCharCode(...b.slice(0, 5)).startsWith("%PDF") ? b : null
+    if (!(b.length > 1000 && b.length <= 25_000_000 && String.fromCharCode(...b.slice(0, 5)).startsWith("%PDF"))) return null
+    const t = new TextDecoder("latin1").decode(b)      // never keep a PDF that starts programs or runs hidden code
+    return /\/S\s*\/Launch\b/.test(t) || (/\/S\s*\/JavaScript\b/.test(t) && /(eval|unescape|exportDataObject|launchURL)\s*\(/.test(t)) ? null : b
   } catch { return null } finally { clearTimeout(t) }
 }
 async function find(until: number) {
@@ -530,7 +532,7 @@ async function send(r: any, to: string[], cc: string[], from: string, text: stri
   const record = (ok: boolean, note: string | null = null) => sb.from("assistant_emails").insert({ kind, project_id: r.project_id || null, to_emails: to, cc_emails: cc, subject, body, ok, note })
   const res = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${RESEND}`, "Content-Type": "application/json" },
     body: JSON.stringify({ from, to, ...(cc.length ? { cc } : {}), reply_to: arr(r.reply_to), subject, text: body,
-      html: `<div style="font-family:Calibri,Arial,sans-serif;font-size:15px;line-height:1.5;color:#222">${esc(sg?.signature_html ? text.trimEnd() : body).replace(/((?:^- .*(?:\n|$))+)/gm, m => `<ul style="margin:0 0 4px;padding-left:20px">${m.trim().split("\n").map(l => `<li>${l.slice(2)}</li>`).join("")}</ul>\n`).split(/\n{2,}/).map(p => p.startsWith("<ul") ? p : `<p style="margin:0 0 12px">${p.trim().replace(/\n/g, "<br>")}</p>`).join("")}${sg?.signature_html || ""}</div>` }) })
+      html: `<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;line-height:1.4;color:#000000">${esc(sg?.signature_html ? text.trimEnd() : body).replace(/((?:^- .*(?:\n|$))+)/gm, m => `<ul style="margin:0 0 4px;padding-left:20px">${m.trim().split("\n").map(l => `<li>${l.slice(2)}</li>`).join("")}</ul>\n`).split(/\n{2,}/).map(p => p.startsWith("<ul") ? p : `<p style="margin:0 0 12px">${p.trim().replace(/\n/g, "<br>")}</p>`).join("")}${sg?.signature_html || ""}</div>` }) })
   if (!res.ok) { const why = `Email service said ${res.status}: ${(await res.text()).slice(0, 160)}`; await record(false, why); throw new Error(why) }
   await record(true)
 }

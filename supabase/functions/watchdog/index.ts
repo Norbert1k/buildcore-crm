@@ -383,7 +383,7 @@ async function run(digest: boolean) {
   // Anything no longer true closes itself — except alerts raised by the Inbox
   // (client PA revisions), which stay until someone ticks them off
   for (const e of (existing || []) as any[]) {
-    if (e.status === "open" && !keys.has(e.key) && !e.key.startsWith("pa_client_rev:"))
+    if (e.status === "open" && !keys.has(e.key) && !/^(pa_client_rev|safety|om_weekly):/.test(e.key))
       await sb.from("crm_alerts").update({ status: "done", resolved_at: nowIso }).eq("id", e.id)
   }
 
